@@ -7,7 +7,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const run = (cwd, command, args) => spawnSync(command, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+// 時間の上限は、合計が hook の 300 秒に収まるように分ける。hook ごと打ち切られると、差し戻せない。
+const run = (cwd, command, args, seconds = 20) =>
+  spawnSync(command, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: seconds * 1000 });
 const read = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 
 function readInput() {
@@ -23,22 +25,24 @@ function workingTree(input) {
   const own = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   if (typeof input.cwd !== 'string' || !existsSync(input.cwd)) return own;
   const top = run(input.cwd, 'git', ['rev-parse', '--show-toplevel']);
-  return top.status === 0 ? top.stdout.trim() : own;
+  // 別のリポジトリで作業しているときに、そちらの .venv や検査に触れない。
+  return top.status === 0 && existsSync(join(top.stdout.trim(), 'scripts', 'cloud.mjs')) ? top.stdout.trim() : own;
 }
 
 const VENV = '.venv/bin/python';
+const FAILED = '依存を入れられませんでした。';
 
 function setup(root) {
-  // 導入が最後まで終わったときの requirements.txt を控える。途中で失敗した環境は、次に作り直す。
+  // 導入が最後まで終わったときの requirements.txt を控える。途中で失敗した環境は、次に入れ直す。
   const ready = join(root, '.venv', 'installed.txt');
   const wanted = read(join(root, 'requirements.txt'));
   if (!wanted || read(ready) === wanted) return '';
   // CI と同じ 3.13 を優先する。無ければ、ある版で作り、違いを知らせる。
   const python = ['python3.13', 'python3'].find((name) => run(root, name, ['--version']).status === 0);
   const ok = python
-    && run(root, python, ['-m', 'venv', '--clear', '.venv']).status === 0
-    && run(root, VENV, ['-m', 'pip', 'install', '-q', '-r', 'requirements.txt']).status === 0;
-  if (!ok) return '依存を入れられませんでした。requirements.txt の導入を確かめてください。';
+    && run(root, python, ['-m', 'venv', '.venv'], 40).status === 0
+    && run(root, VENV, ['-m', 'pip', 'install', '-q', '-r', 'requirements.txt'], 120).status === 0;
+  if (!ok) return `${FAILED}requirements.txt の導入を確かめてください。`;
   writeFileSync(ready, wanted);
   const version = run(root, VENV, ['--version']).stdout.trim();
   return `依存を .venv に入れました(${version}${version.includes(' 3.13') ? '' : '。CI は 3.13'})。検査は ${VENV} scripts/check.py`;
@@ -59,10 +63,11 @@ function stop(root, input) {
 
   // 依存の宣言を途中で変えたときや、新しい作業ツリーに移ったときも、そろえてから検査する。
   const note = setup(root);
-  const check = run(root, existsSync(join(root, VENV)) ? VENV : 'python3', ['scripts/check.py']);
+  const check = run(root, existsSync(join(root, VENV)) ? VENV : 'python3', ['scripts/check.py'], 80);
   const memo = resolve(root, git('rev-parse', '--git-path', 'cloud-check-blocks').stdout.trim() || '.venv/cloud-check-blocks');
   if (check.status === 0) {
     rmSync(memo, { force: true });
+    if (note.startsWith(FAILED)) console.log(JSON.stringify({ systemMessage: `検査は通りましたが、依存は宣言どおりではありません。${note}` }));
     return 0;
   }
   // 直らないまま止め続けないように、差し戻しは続けて 5 回まで。
