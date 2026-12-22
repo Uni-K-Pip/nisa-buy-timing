@@ -4,6 +4,7 @@
       "Edit(/.github/**)",
       "Edit(/.claude/settings.json)",
       "Edit(/scripts/check.py)",
+      "Edit(/scripts/cloud.mjs)",
       "Edit(/scripts/privacy_check.py)"
     ]
   },

@@ -16,4 +16,6 @@ jobs:
           node-version: "24"
       - run: python -m pip install -r requirements.txt
       # 手元と同じ入口。1 つが失敗しても残りを続け、最後にまとめて失敗にする。
+      # 依存の導入が失敗しても、公開してよい内容かの検査は必ず走らせる。
       - run: python scripts/check.py
+        if: ${{ !cancelled() }}

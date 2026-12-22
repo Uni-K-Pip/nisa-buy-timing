@@ -21,7 +21,7 @@ def main():
         print(f"\n▶ {name}", flush=True)
         try:
             code = subprocess.run(command, cwd=ROOT).returncode
-        except FileNotFoundError as error:
+        except OSError as error:
             print(f"実行できません: {error}")
             code = 1
         if code:
