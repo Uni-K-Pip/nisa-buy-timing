@@ -3,8 +3,7 @@
 //   node scripts/cloud.mjs setup   SessionStart: 検査に要る依存を .venv に入れる
 //   node scripts/cloud.mjs stop    Stop: 変更があれば scripts/check.py を走らせ、失敗したら続行させる
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,53 +23,67 @@ function workingTree(input) {
   const own = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   if (typeof input.cwd !== 'string' || !existsSync(input.cwd)) return own;
   const top = run(input.cwd, 'git', ['rev-parse', '--show-toplevel']);
-  const tree = top.status === 0 ? top.stdout.trim() : '';
-  return tree && existsSync(join(tree, 'scripts', 'check.py')) ? tree : own;
+  return top.status === 0 ? top.stdout.trim() : own;
 }
+
+const VENV = '.venv/bin/python';
 
 function setup(root) {
   // 導入が最後まで終わったときの requirements.txt を控える。途中で失敗した環境は、次に作り直す。
   const ready = join(root, '.venv', 'installed.txt');
   const wanted = read(join(root, 'requirements.txt'));
-  if (wanted && read(ready) === wanted) return 0;
+  if (!wanted || read(ready) === wanted) return '';
   // CI と同じ 3.13 を優先する。無ければ、ある版で作り、違いを知らせる。
   const python = ['python3.13', 'python3'].find((name) => run(root, name, ['--version']).status === 0);
-  const venv = '.venv/bin/python';
   const ok = python
     && run(root, python, ['-m', 'venv', '--clear', '.venv']).status === 0
-    && run(root, venv, ['-m', 'pip', 'install', '-q', '-r', 'requirements.txt']).status === 0;
-  if (!ok) {
-    console.log('依存を入れられませんでした。requirements.txt の導入を確かめてください。');
-    return 0;
-  }
+    && run(root, VENV, ['-m', 'pip', 'install', '-q', '-r', 'requirements.txt']).status === 0;
+  if (!ok) return '依存を入れられませんでした。requirements.txt の導入を確かめてください。';
   writeFileSync(ready, wanted);
-  const version = run(root, venv, ['--version']).stdout.trim();
-  console.log(`依存を .venv に入れました(${version}${version.includes(' 3.13') ? '' : '。CI は 3.13'})。検査は .venv/bin/python scripts/check.py`);
-  return 0;
+  const version = run(root, VENV, ['--version']).stdout.trim();
+  return `依存を .venv に入れました(${version}${version.includes(' 3.13') ? '' : '。CI は 3.13'})。検査は ${VENV} scripts/check.py`;
 }
 
-function stop(root) {
+const MAX_BLOCKS = 5;
+
+function stop(root, input) {
   const git = (...args) => run(root, 'git', args);
-  const status = git('status', '--porcelain');
+  const status = git('status', '--porcelain', '--untracked-files=all');
   const ahead = git('rev-list', '--count', 'origin/main..HEAD');
   // 変更なしと言い切れるときだけ飛ばす。origin/main が無くて比べられないときは、検査する。
   if (status.status === 0 && !status.stdout.trim() && ahead.status === 0 && ahead.stdout.trim() === '0') return 0;
+  if (!existsSync(join(root, 'scripts', 'check.py'))) {
+    console.log(JSON.stringify({ systemMessage: `${root} には scripts/check.py が無いので、作業の終わりの検査をしていません。` }));
+    return 0;
+  }
 
-  const check = run(root, existsSync(join(root, '.venv/bin/python')) ? '.venv/bin/python' : 'python3', ['scripts/check.py']);
-  if (check.status === 0) return 0;
-
-  // 直した後は、続行中でももう一度検査する。前の失敗から何も変わっていなければ、止め続けない。
-  const state = createHash('sha256')
-    .update([git('rev-parse', 'HEAD').stdout, status.stdout, git('diff', 'HEAD').stdout].join('\0'))
-    .digest('hex');
-  const memo = resolve(root, git('rev-parse', '--git-path', 'cloud-check-failed').stdout.trim() || '.venv/cloud-check-failed');
-  if (read(memo) === state) return 0;
-  writeFileSync(memo, state);
-  console.error(`scripts/check.py が失敗しました。原因を直してから終えてください。直せない事情があるときは、最終報告に書いてください。\n\n${`${check.stdout ?? ''}${check.stderr ?? ''}`.slice(-4000)}`);
+  // 依存の宣言を途中で変えたときや、新しい作業ツリーに移ったときも、そろえてから検査する。
+  const note = setup(root);
+  const check = run(root, existsSync(join(root, VENV)) ? VENV : 'python3', ['scripts/check.py']);
+  const memo = resolve(root, git('rev-parse', '--git-path', 'cloud-check-blocks').stdout.trim() || '.venv/cloud-check-blocks');
+  if (check.status === 0) {
+    rmSync(memo, { force: true });
+    return 0;
+  }
+  // 直らないまま止め続けないように、差し戻しは続けて 5 回まで。
+  const blocks = input.stop_hook_active === true ? Number(read(memo)) || 0 : 0;
+  const output = `${note}\n${check.stdout ?? ''}${check.stderr ?? ''}${check.error?.message ?? ''}`.trim().slice(-4000);
+  if (blocks >= MAX_BLOCKS) {
+    console.log(JSON.stringify({ systemMessage: `scripts/check.py が失敗したままです。結果を確かめてください。\n\n${output}` }));
+    return 0;
+  }
+  writeFileSync(memo, String(blocks + 1));
+  console.error(`scripts/check.py が失敗しました。原因を直してから終えてください。直せない事情があるときは、最終報告に書いてください。\n\n${output}`);
   return 2;
 }
 
 if (process.env.CLAUDE_CODE_REMOTE === 'true') {
-  const root = workingTree(readInput());
-  process.exitCode = process.argv[2] === 'setup' ? setup(root) : stop(root);
+  const input = readInput();
+  const root = workingTree(input);
+  if (process.argv[2] === 'setup') {
+    const note = setup(root);
+    if (note) console.log(note);
+  } else {
+    process.exitCode = stop(root, input);
+  }
 }
