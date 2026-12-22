@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "ask": [
+      "Edit(/.github/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/scripts/check.py)",
+      "Edit(/scripts/privacy_check.py)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/cloud.mjs", "setup"], "timeout": 300 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/cloud.mjs", "stop"], "timeout": 300 }
+        ]
+      }
+    ]
+  }
+}

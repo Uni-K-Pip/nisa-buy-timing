@@ -23,7 +23,8 @@ local/
 *.local.json
 
 # エディタと手元の道具
-.claude/
+.claude/*
+!.claude/settings.json
 .vscode/
 .idea/
 Thumbs.db
