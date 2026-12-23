@@ -19,7 +19,8 @@ STEPS = [
     ("公開してよい内容か", [sys.executable, "scripts/privacy_check.py"]),
 ]
 REPEAT = 2400  # 最後にまとめて出す量の合計(文字)
-FAILURES = ("FAILED ", "ERROR ", "✖ ")  # pytest と node が、落ちた物の行の頭に付ける印
+# pytest と node が、落ちた物の行の頭に付ける印。テスト中のログの行(ERROR の後の空白が 2 つ以上)は拾わない。
+FAILURE = re.compile(r"(?:FAILED|ERROR) \S|✖ ")
 
 
 def run(command):
@@ -43,7 +44,8 @@ def digest(output, size):
     """落ちた物の名前の一覧。名前が見つからなければ、出力の終わり。"""
     output = re.sub(r"\x1b\[[0-9;]*m", "", output)  # 色の指定
     lines = dict.fromkeys(line.strip() for line in output.splitlines())
-    names = "\n".join(line for line in lines if line.startswith(FAILURES) and not line.endswith("failing tests:"))
+    # 長い説明文が、ほかのテストの名前を押し出さないようにする。
+    names = "\n".join(line[:160] for line in lines if FAILURE.match(line) and not line.endswith("failing tests:"))
     if len(names or output) <= size:
         return names or output
     # 行の途中で切れた端は落とす。1 行だけで上限を超えるときは、その行の一部を残す。

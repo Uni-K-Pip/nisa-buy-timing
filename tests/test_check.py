@@ -26,6 +26,8 @@ def test_failed_names_come_before_stack_traces():
     names = [f"FAILED tests/test_a.py::test_{i} - assert" for i in range(6)] + ["✖ 画面の計算 (1.2ms)"]
     log = "\n".join(line for name in names for line in (name, *["    at stack"] * 40)) + "\n\x1b[31m✖ failing tests:\x1b[39m\n  \x1b[31m✖ 画面の計算 (1.2ms)\x1b[39m\n"
     assert check.digest(log, 800).splitlines() == names
+    noisy = "\n".join([*(f"ERROR    root:a.py:{i} 記録" for i in range(99)), "FAILED a::long - " + "x" * 999, names[0]])
+    assert [line[:14] for line in check.digest(noisy, 800).splitlines()] == ["FAILED a::long", names[0][:14]]
     assert check.digest(log, 100).splitlines() == [*names[:2], "ほかにもある"]
     assert check.digest(names[0], 20).splitlines() == [names[0][:20], "ほかにもある"]
     assert check.digest("x" * 30, 20) == "x" * 20
