@@ -4,8 +4,11 @@
 終了時の検査は出力の末尾だけを伝えるので、落ちたテストの名前を、最後にまとめて出す。
 """
 
+import codecs
+import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -15,29 +18,38 @@ STEPS = [
     ("画面のテスト", ["node", "--test", "--test-reporter=spec", "tests/js/*.test.mjs"]),
     ("公開してよい内容か", [sys.executable, "scripts/privacy_check.py"]),
 ]
-REPEAT = 2400  # 最後にまとめて出す量の合計(バイト)
-FAILURES = (b"FAILED ", b"ERROR ", "✖ ".encode())  # pytest と node が、落ちた物の行の頭に付ける印
+REPEAT = 2400  # 最後にまとめて出す量の合計(文字)
+FAILURES = ("FAILED ", "ERROR ", "✖ ")  # pytest と node が、落ちた物の行の頭に付ける印
 
 
 def run(command):
     """出力をそのまま流しながら控え、終了コードと一緒に返す。"""
-    chunks = []
+    # 日本語の途中で区切れたバイトを Windows の画面へ書くと止まるので、文字にそろえてから書く。
+    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+    parts = []
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-        while chunk := process.stdout.read1():
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-            chunks.append(chunk)
-    return process.returncode, b"".join(chunks)
+        while True:
+            chunk = process.stdout.read1()
+            parts.append(decoder.decode(chunk, final=not chunk))
+            sys.stdout.write(parts[-1])
+            sys.stdout.flush()
+            if not chunk:
+                break
+    return process.returncode, "".join(parts)
 
 
 def digest(output, size):
     """落ちた物の名前の一覧。名前が見つからなければ、出力の終わり。"""
+    output = re.sub(r"\x1b\[[0-9;]*m", "", output)  # 色の指定
     lines = dict.fromkeys(line.strip() for line in output.splitlines())
-    names = b"\n".join(line for line in lines if line.startswith(FAILURES) and not line.endswith(b"failing tests:"))
+    names = "\n".join(line for line in lines if line.startswith(FAILURES) and not line.endswith("failing tests:"))
+    if len(names or output) <= size:
+        return names or output
+    # 行の途中で切れた端は落とす。1 行だけで上限を超えるときは、その行の一部を残す。
     if names:
-        return names if len(names) <= size else names[:size].rpartition(b"\n")[0] + "\nほかにもある".encode()
-    return output if len(output) <= size else output[-size:].partition(b"\n")[2]
+        return (names[:size].rpartition("\n")[0] or names[:size]) + "\nほかにもある"
+    return output[-size:].partition("\n")[2] or output[-size:]
 
 
 def main():
@@ -48,13 +60,11 @@ def main():
             code, output = run(command)
         except OSError as error:
             print(f"実行できません: {error}")
-            code, output = 1, str(error).encode()
+            code, output = 1, str(error)
         if code:
             failed.append((name, output))
     for name, output in failed:
-        print(f"\n✖ {name}", flush=True)
-        sys.stdout.buffer.write(digest(output, REPEAT // len(failed)) + b"\n")
-        sys.stdout.buffer.flush()
+        print(f"\n✖ {name}\n{digest(output, REPEAT // len(failed))}", flush=True)
     print(f"\ncheck 失敗: {'、'.join(name for name, _ in failed)}" if failed else "\ncheck 成功", flush=True)
     return 1 if failed else 0
 

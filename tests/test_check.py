@@ -24,9 +24,19 @@ def test_failed_output_stays_at_the_end(monkeypatch, capfdbinary):
 
 def test_failed_names_come_before_stack_traces():
     names = [f"FAILED tests/test_a.py::test_{i} - assert" for i in range(6)] + ["✖ 画面の計算 (1.2ms)"]
-    log = "\n".join(line for name in names for line in (name, *["    at stack"] * 40)) + "\n✖ failing tests:\n  ✖ 画面の計算 (1.2ms)\n"
-    assert check.digest(log.encode(), 800).decode().splitlines() == names
-    assert check.digest(log.encode(), 100).decode().splitlines() == [*names[:2], "ほかにもある"]
+    log = "\n".join(line for name in names for line in (name, *["    at stack"] * 40)) + "\n\x1b[31m✖ failing tests:\x1b[39m\n  \x1b[31m✖ 画面の計算 (1.2ms)\x1b[39m\n"
+    assert check.digest(log, 800).splitlines() == names
+    assert check.digest(log, 100).splitlines() == [*names[:2], "ほかにもある"]
+    assert check.digest(names[0], 20).splitlines() == [names[0][:20], "ほかにもある"]
+    assert check.digest("x" * 30, 20) == "x" * 20
+
+
+def test_characters_split_between_reads_are_kept(monkeypatch, capfdbinary):
+    code = "import sys; sys.stdout.buffer.write(b'x' * 8191 + '日本語'.encode() * 50 + b'\\r\\n')"
+    monkeypatch.setattr(check, "STEPS", [step("検査", code)])
+    assert check.main() == 0
+    out = capfdbinary.readouterr().out.decode("utf-8")
+    assert "x" * 8191 + "日本語" * 50 in out and "\r\r" not in out
 
 
 def test_passed_output_is_not_repeated(monkeypatch, capfdbinary):
