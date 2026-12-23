@@ -11,15 +11,22 @@ def test_failed_output_stays_at_the_end(monkeypatch, capfdbinary):
     # 終了時の検査は、出力の末尾 3000〜4000 文字だけを伝える。落ちた理由は、後の検査の長い出力に埋もれない。
     noise = "print('x' * 70 + '\\n' * 1, end=''); " * 200
     monkeypatch.setattr(check, "STEPS", [
-        step("前の検査", f"{noise} print('reason-1'); raise SystemExit(1)"),
+        step("前の検査", f"{noise} print('理由-1'); raise SystemExit(1)"),
         step("壊れた検査", "import sys; print('reason-2', file=sys.stderr); raise SystemExit(3)"),
         step("後の検査", noise),
     ])
     assert check.main() == 1
     out = capfdbinary.readouterr().out.decode("utf-8", "replace")
-    assert "reason-1" in out[-3000:] and "reason-2" in out[-3000:]
-    assert out.count("reason-1") == 2  # 流れの中にも残す
+    assert "理由-1" in out[-3000:] and "reason-2" in out[-3000:]
+    assert out.count("理由-1") == 2  # 流れの中にも残す
     assert out.rstrip().endswith("check 失敗: 前の検査、壊れた検査")
+
+
+def test_failed_names_come_before_stack_traces():
+    names = [f"FAILED tests/test_a.py::test_{i} - assert" for i in range(6)] + ["✖ 画面の計算 (1.2ms)"]
+    log = "\n".join(line for name in names for line in (name, *["    at stack"] * 40)) + "\n✖ failing tests:\n  ✖ 画面の計算 (1.2ms)\n"
+    assert check.digest(log.encode(), 800).decode().splitlines() == names
+    assert check.digest(log.encode(), 100).decode().splitlines() == [*names[:2], "ほかにもある"]
 
 
 def test_passed_output_is_not_repeated(monkeypatch, capfdbinary):
