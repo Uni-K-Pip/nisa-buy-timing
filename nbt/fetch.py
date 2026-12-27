@@ -146,8 +146,9 @@ class DataSource:
         def download():
             with Session(impersonate="chrome", headers={"User-Agent": USER_AGENT}) as session:
                 symbol = yf.Ticker(ticker, session=session)
-                prices = symbol.history(period="max", auto_adjust=False, actions=False, timeout=30)
+                # 取引の終了をまたいで返った途中の値を終値にしないよう、頼む前の時刻で決める。
                 fetched_at = _now()
+                prices = symbol.history(period="max", auto_adjust=False, actions=False, timeout=30)
                 if prices.empty:
                     raise ValueError("empty market series")
                 fetched_ny = fetched_at.astimezone(ZoneInfo("America/New_York"))

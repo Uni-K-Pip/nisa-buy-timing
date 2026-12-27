@@ -58,7 +58,7 @@ def probability_text(probability, limit):
 
 def score_text(score, limit):
     displayed = truncate_score(score)
-    return f"{displayed if displayed >= limit else score:.10g}"
+    return f"{displayed:g}" if displayed >= limit else str(score)
 
 
 def notifications(rules, latest, today):

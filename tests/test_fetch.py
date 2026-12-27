@@ -267,6 +267,18 @@ def test_data_source_close_filters_rows_by_new_york_time(mock_close_history, day
     assert close.tolist() == [100.0, 101.0][:count]
 
 
+def test_data_source_close_uses_the_time_before_the_request(mock_close_history, monkeypatch):
+    mock_close_history(["2026-11-23", "2026-11-24"], "2026-11-24 20:59")
+    history = yf.Ticker("ACWI").history
+
+    def slow(self, **kwargs):
+        monkeypatch.setattr(fetch, "_now", lambda: pd.Timestamp("2026-11-24 21:00", tz="UTC"))
+        return history()
+
+    monkeypatch.setattr(yf.Ticker("ACWI").__class__, "history", slow)
+    assert len(fetch.DataSource().close("ACWI")) == 1
+
+
 def test_data_source_close_rejects_empty_filtered_series(mock_close_history):
     mock_close_history(["2026-11-24"], "2026-11-24 20:59")
 

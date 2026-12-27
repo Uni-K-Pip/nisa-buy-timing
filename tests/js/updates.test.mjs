@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToday } from "../../site/js/dashboard.js";
+import { defaults } from "../../site/js/storage.js";
 import { browser, tick } from "./browser.mjs";
 
 const old = "2026-12-21T07:00:00+09:00";
@@ -253,9 +254,15 @@ test("取り直した図が手元より古ければ、手元の図を残す", as
   const { tab, view, notify } = await start(data);
   tab("chart");
   await tick();
-  Object.assign(data, files("2026-12-23T07:00:00+09:00"));
-  data[series].generated_at = old;
-  notify();
+  tab("today");
+  // 図を見ていない間に 2 回更新されても、前に取れた図を覚えておく。
+  for (const stamp of ["2026-12-22T21:30:00+09:00", "2026-12-23T07:00:00+09:00"]) {
+    Object.assign(data, files(stamp));
+    data[series].generated_at = old;
+    notify();
+    await tick();
+  }
+  tab("chart");
   await tick();
   await tick();
   assert.match(view.textContent, /2026-12-22 07:00.*2026-12-23 07:00/);
@@ -270,4 +277,23 @@ test("初回の起動で値を取れなくても、取れたら既定の銘柄�
   notify();
   await tick();
   assert.match(view.textContent, /試験用/);
+});
+
+test("値を取れない間に読み込んだ空のウォッチ一覧を、既定の銘柄で上書きしない", async () => {
+  const data = {};
+  const { view, tab, notify } = await start(data);
+  tab("settings");
+  const file = (function walk(node) {
+    if (node.tag === "input" && node.type === "file") return node;
+    for (const child of node.children ?? []) { const hit = walk(child); if (hit) return hit; }
+  })(view);
+  globalThis.confirm = () => true;
+  file.files = [{ text: async () => JSON.stringify({ ...defaults(), agreed: true }) }];
+  file.dispatchEvent(new Event("change"));
+  await tick();
+  Object.assign(data, files());
+  notify();
+  await tick();
+  tab("today");
+  assert.doesNotMatch(view.textContent, /試験用/);
 });

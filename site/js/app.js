@@ -51,6 +51,8 @@ const context = {
   },
   replaceState(state, alreadyCleared) {
     this.state = state;
+    // 読み込んだ設定の空の一覧に、あとから既定の銘柄を入れない。
+    saved.first = alreadyCleared === true;
     this.selection = { years: 1, verifyPeriod: "all" };
     if (alreadyCleared === undefined) this.persist();
     else saved.available = alreadyCleared;
@@ -86,7 +88,7 @@ async function refresh(retry) {
       context.latest = next;
       context.funds = next.funds;
       // 通信できなければ一つ前の図を更新日時の注意付きで表示する。
-      context.previousCache = context.dataCache;
+      context.previousCache = new Map([...(context.previousCache ?? []), ...context.dataCache]);
       context.dataCache = new Map();
       context.retried.clear();
     }
