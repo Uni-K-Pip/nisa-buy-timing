@@ -224,3 +224,140 @@ def test_data_source_close_uses_same_history_and_clears_notes(daily, monkeypatch
     assert close.iloc[-1] == 148.15
     assert source.close_notes == {}
     assert next(responses, None) is None
+
+
+@pytest.fixture
+def mock_close_history(monkeypatch):
+    def install(dates, fetched, values=None, metadata=None):
+        prices = pd.DataFrame({
+            "Close": values if values is not None else [100.0 + i for i in range(len(dates))],
+            "High": 150.0,
+            "Low": 90.0,
+        }, index=pd.to_datetime(dates).tz_localize(ZONE))
+
+        class FakeTicker:
+            history_metadata = metadata if metadata is not None else {}
+
+            def history(self, **kwargs):
+                return prices
+
+        monkeypatch.setattr(yf, "Ticker", lambda *args, **kwargs: FakeTicker())
+        monkeypatch.setattr(fetch, "_now", lambda: pd.Timestamp(fetched, tz="UTC"))
+        monkeypatch.setattr(fetch, "sleep", lambda _: None)
+
+    return install
+
+
+@pytest.mark.parametrize(("day", "fetched", "keep_today"), [
+    ("2026-11-24", "2026-11-24 20:59", False),  # 冬時間 15:59
+    ("2026-07-06", "2026-07-06 19:59", False),  # 夏時間 15:59
+    ("2026-11-27", "2026-11-27 19:00", False),  # 短縮取引日の 14:00
+    ("2026-11-24", "2026-11-24 21:00", True),   # 冬時間 16:00
+    ("2026-07-06", "2026-07-06 20:00", True),   # 夏時間 16:00
+    ("2026-11-24", "2026-11-25 00:30", True),   # 日本時間の翌朝
+])
+def test_data_source_close_filters_rows_by_new_york_time(mock_close_history, day, fetched, keep_today):
+    dates = pd.date_range(start=pd.Timestamp(day) - pd.Timedelta(days=1), periods=3)
+    mock_close_history(dates, fetched)
+
+    close = fetch.DataSource().close("ACWI")
+
+    count = 2 if keep_today else 1
+    pd.testing.assert_index_equal(close.index, dates[:count])
+    assert close.tolist() == [100.0, 101.0][:count]
+
+
+def test_data_source_close_uses_the_time_before_the_request(mock_close_history, monkeypatch):
+    mock_close_history(["2026-11-23", "2026-11-24"], "2026-11-24 20:59")
+    history = yf.Ticker("ACWI").history
+
+    def slow(self, **kwargs):
+        monkeypatch.setattr(fetch, "_now", lambda: pd.Timestamp("2026-11-24 21:00", tz="UTC"))
+        return history()
+
+    monkeypatch.setattr(yf.Ticker("ACWI").__class__, "history", slow)
+    assert len(fetch.DataSource().close("ACWI")) == 1
+
+
+def test_data_source_close_rejects_empty_filtered_series(mock_close_history):
+    mock_close_history(["2026-11-24"], "2026-11-24 20:59")
+
+    with pytest.raises(ValueError, match="empty market close"):
+        fetch.DataSource().close("ACWI")
+
+
+def test_data_source_close_preserves_past_nyse_holiday(mock_close_history):
+    mock_close_history(["2026-11-26", "2026-11-27"], "2026-11-27 19:00")
+
+    close = fetch.DataSource().close("DX-Y.NYB")
+
+    assert close.index.tolist() == [pd.Timestamp("2026-11-26")]
+    assert close.tolist() == [100.0]
+
+
+def test_data_source_close_preserves_session_open_note(mock_close_history, daily):
+    _, meta = daily
+    mock_close_history(["2026-11-23", "2026-11-24"], "2026-11-24 20:59", [100.0, np.nan], meta)
+    source = fetch.DataSource()
+
+    close = source.close("ACWI")
+
+    assert close.index.tolist() == [pd.Timestamp("2026-11-23")]
+    assert source.close_notes["ACWI"]["reason"] == "session_open"
+
+
+@pytest.mark.parametrize("end", ["2026-11-27 13:00", "2026-11-30 16:00"])
+def test_data_source_close_without_adopting_metadata_before_cutoff(mock_close_history, daily, end):
+    _, meta = daily
+    meta["regularMarketTime"] = pd.Timestamp("2026-11-27 13:00", tz=ZONE)
+    meta["currentTradingPeriod"]["regular"]["end"] = pd.Timestamp(end, tz=ZONE)
+    mock_close_history(["2026-11-25", "2026-11-27"], "2026-11-27 19:00", [100.0, np.nan], meta)
+    source = fetch.DataSource()
+
+    close = source.close("ACWI")
+
+    assert close.index.tolist() == [pd.Timestamp("2026-11-25")]
+    assert source.close_notes["ACWI"] == {
+        "status": "unfilled", "date": "2026-11-27", "fetched_at": "2026-11-28T04:00:00+09:00",
+        "reason": "session_open",
+    }
+
+
+@pytest.mark.parametrize("field", ["currentTradingPeriod", "regular", "end"])
+def test_latest_close_rejects_non_dictionary_session(daily, field):
+    prices, meta = daily
+    periods = meta["currentTradingPeriod"]
+    container = {"currentTradingPeriod": meta, "regular": periods, "end": periods["regular"]}[field]
+    container[field] = ["invalid", "end"]
+
+    close, note = fetch.fill_latest_close(prices, meta, FETCHED_AT)
+
+    pd.testing.assert_series_equal(close, prices["Close"])
+    assert note["reason"] == "session_unknown"
+
+
+@pytest.mark.parametrize("bad_meta", [None, [], {"regularMarketTime": [1, 2]}])
+def test_latest_close_rejects_malformed_price_metadata(daily, bad_meta):
+    prices, meta = daily
+    if isinstance(bad_meta, dict):
+        bad_meta = meta | bad_meta
+    close, note = fetch.fill_latest_close(prices, bad_meta, FETCHED_AT)
+    pd.testing.assert_series_equal(close, prices["Close"])
+    assert note["reason"] == "no_price"
+
+
+@pytest.mark.parametrize(("distribution", "expected"), [("", 0), ("  ", 0), ('"1,250"', 1250)])
+def test_parse_nav_reads_distribution(distribution, expected):
+    content = f"年月日,基準価額(円),分配金\n2026年11月24日,10000,{distribution}\n".encode("cp932")
+
+    parsed = fetch.parse_nav(content)
+
+    assert parsed["distribution"].tolist() == [expected]
+
+
+@pytest.mark.parametrize("distribution", ["invalid", "NA", "NaN", "inf", '"1,2"'])
+def test_parse_nav_rejects_invalid_distribution(distribution):
+    content = f"年月日,基準価額(円),分配金\n2026年11月24日,10000,{distribution}\n".encode("cp932")
+
+    with pytest.raises(ValueError, match="distribution"):
+        fetch.parse_nav(content)

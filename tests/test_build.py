@@ -7,9 +7,10 @@ import pandas as pd
 import pytest
 import requests
 
-from nbt import ledger, macro, ml
-from nbt.build import JST, build, clean
+from nbt import fetch, ledger, macro, ml
+from nbt.build import JST, build, clean, write_json
 from nbt.indicators import indicators
+from nbt.notify import notifications
 from nbt.score import score_series, score_summary
 from nbt.series import price_series
 from nbt.validation import load_registration
@@ -60,6 +61,16 @@ class DecisionSource(FakeSource):
         frame = super().nav(fund)
         frame["nav"] = 1000 + 100 * np.sin(np.arange(len(frame)) / 12)
         return frame
+
+
+class DatedSource(DecisionSource):
+    def __init__(self, market_end, nav_end):
+        super().__init__(market_end=market_end)
+        self.nav_end = nav_end
+
+    def nav(self, fund):
+        frame = super().nav(fund)
+        return frame.reindex(pd.bdate_range(frame.index[0], self.nav_end), method="ffill")
 
 
 @pytest.mark.parametrize("estimate", [True, False])
@@ -114,19 +125,22 @@ def test_fake_build_file_contract(tmp_path, monkeypatch, estimate):
         names = [f"{kind}/{fund_id}.json" for kind in ("series", "backtest", "ml")]
         expected.update(names)
         series, backtest, ml = (read(name) for name in names)
-        assert {"dates", "value", "nav", "proxy_jp", "index", "score", "ml_prob"} == series.keys()
-        assert len({len(values) for values in series.values()}) == 1
+        columns = {"dates", "value", "nav", "proxy_jp", "index", "score", "ml_prob"}
+        assert columns | {"generated_at", "series_kind"} == series.keys()
+        assert len({len(series[key]) for key in columns}) == 1
+        assert series["series_kind"] == fund["series_kind"]
+        assert series["generated_at"] == backtest["generated_at"] == ml["generated_at"] == latest["generated_at"]
         assert series["dates"][0] == "2025-08-01"
         assert series["dates"][-1] == "2026-11-20"
         assert None in series["ml_prob"]
         assert set(backtest) == {
-            "schema", "description", "ml_probability_at_most", "periods", "grid",
+            "generated_at", "schema", "description", "ml_probability_at_most", "periods", "grid",
             "grid_summary", "evidence", "estimate_impact",
         }
         assert backtest["schema"] == 2
         assert backtest["periods"]["nav"] == {"from": series["dates"][0], "to": series["dates"][-1]}
         assert len(backtest["grid"]) == 60
-        assert {"auc", "brier", "baseline_brier", "brier_skill", "count", "valid", "calibration",
+        assert {"generated_at", "auc", "brier", "baseline_brier", "brier_skill", "count", "valid", "calibration",
                 "auc_ci", "brier_skill_ci", "independent", "forward", "estimate_impact"} == ml.keys()
         assert set(ml["forward"]) == {"count", "auc", "brier_skill", "auc_ci", "brier_skill_ci"}
         assert set(ml["estimate_impact"]) == {
@@ -164,7 +178,7 @@ def test_fake_build_file_contract(tmp_path, monkeypatch, estimate):
         model = registered["strategies"]["ml-macro"]
         assert model["features"] == ["base", "rates_dollar"]
         assert model["feature_names"][-5:] == list(macro.RATES_DOLLAR_NAMES)
-        assert model["metrics"].keys() == ml.keys()
+        assert model["metrics"].keys() == ml.keys() - {"generated_at"}
         assert model["coverage"]["complete"] > 0
         assert model["macro"]["us3m"]["last"] == source.dates[-1].date().isoformat()
 
@@ -183,7 +197,7 @@ def test_fake_build_file_contract(tmp_path, monkeypatch, estimate):
         scores, pct = score_series(confirmed)
         confirmed_score = score_summary(scores, pct, confirmed)
         assert series["value"][-1] == clean(price.iloc[-1])
-        assert series["score"][-1] == clean(scores.iloc[-1])
+        assert series["score"][-1] <= scores.iloc[-1] < series["score"][-1] + 0.01
         if not estimate:
             expected_score = dict(confirmed_score, basis="confirmed", previous_value=scores.iloc[-2])
         else:
@@ -205,7 +219,8 @@ def test_fake_build_file_contract(tmp_path, monkeypatch, estimate):
                 basis="estimate", previous_value=previous_scores.iloc[-1],
                 confirmed={key: confirmed_score[key] for key in ("value", "category", "category_name", "date")},
             )
-        assert fund["score"] == clean(expected_score)
+        expected_score["elements"] = clean(expected_score["elements"])
+        assert fund["score"] == expected_score
     assert {path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.json")} == expected
 
 
@@ -219,6 +234,8 @@ def test_build_degrades_and_records_warnings(tmp_path, missing, expected):
     assert first["status"]["proxy"] == (missing == "nav")
     assert first["status"]["warnings"]
     if missing == "nav":
+        series = json.loads((tmp_path / "series" / f"{first['id']}.json").read_bytes())
+        assert series["series_kind"] == "proxy"
         backtest = json.loads((tmp_path / "backtest" / f"{first['id']}.json").read_text(encoding="utf-8"))
         ml = json.loads((tmp_path / "ml" / f"{first['id']}.json").read_text(encoding="utf-8"))
         assert backtest["periods"]["nav"] is None
@@ -241,6 +258,46 @@ def test_no_price_does_not_replace_published_data(tmp_path):
 def test_json_precision():
     assert clean({"probability": np.float64(0.412345), "price": 200.123, "error": np.nan}) == {
         "probability": 0.4123, "price": 200.12, "error": None,
+    }
+
+
+@pytest.mark.parametrize(("current", "previous", "probability", "previous_prob", "count"), [
+    (69.996, 65.123, 0.400001, 0.512345, 0),
+    (70.001, 69.996, 0.4, 0.400001, 2),
+])
+def test_latest_precision_and_thresholds(tmp_path, current, previous, probability, previous_prob, count):
+    fund = {
+        "id": "demo", "short_name": "テスト",
+        "score": {"value": current, "previous_value": previous, "confirmed": {"value": 79.996},
+                  "category_name": "割安寄り", "elements": [{"key": "rsi14", "contribution": 1.236}]},
+        "ml": {"probability": probability, "previous_probability": previous_prob, "valid": True},
+        "proxy": {"index": {"value": 148.139999, "previous_value": 148.119999}},
+        "nav": {"value": 100.00001},
+    }
+    path = tmp_path / "latest.json"
+    write_json(path, {"funds": [fund]})
+    latest = json.loads(path.read_bytes())
+    rules = {"funds": ["demo"], "score_at_least": 70, "ml": {"enabled": True, "prob_at_most": 0.4}}
+    assert len(notifications(rules, latest, datetime(2026, 11, 25).date())[1]) == count
+    saved = latest["funds"][0]
+    assert saved["score"]["value"] == current
+    assert saved["score"]["previous_value"] == previous
+    assert saved["score"]["confirmed"]["value"] == 79.996
+    assert saved["ml"] == fund["ml"]
+    assert saved["score"]["elements"][0]["contribution"] == 1.24
+    assert saved["proxy"]["index"] == {"value": 148.14, "previous_value": 148.12}
+    assert saved["nav"]["value"] == 100
+
+
+def test_series_score_truncation_and_missing_signals():
+    assert clean({"score": [79.996, 82.3, 81.99, np.nan], "ml_prob": [0.40009]}) == {
+        "score": [79.99, 82.3, 81.99, None], "ml_prob": [0.4001],
+    }
+    signals = clean({"funds": [{"score": {"value": np.nan, "previous_value": np.nan, "confirmed": {"value": np.nan}},
+                                "ml": {"probability": np.nan, "previous_probability": np.nan}}]})
+    assert signals["funds"][0] == {
+        "score": {"value": None, "previous_value": None, "confirmed": {"value": None}},
+        "ml": {"probability": None, "previous_probability": None},
     }
 
 
@@ -361,6 +418,104 @@ def test_ledger_opt_in_io_failure_and_exploration_isolation(tmp_path, monkeypatc
     assert state["errors"][fund_id].keys() == {"score", "ml", "ml-macro"}
 
 
+@pytest.mark.parametrize(("previous", "latest", "changes"), [
+    ("2026-11-20", "2026-11-24", (-1, None, None)),  # 日本の祝日
+    ("2026-11-25", "2026-11-27", (None, -1, None)),  # 米国の休場日
+    ("2026-11-27", "2026-11-30", (-1, -1, -1)),
+    ("2026-11-25", "2026-11-30", (None, None, None)),
+])
+def test_build_quote_session_gaps(tmp_path, previous, latest, changes):
+    config, registration, _ = _small_build()
+    pair = pd.Series([100.0, 99.0], index=pd.to_datetime([previous, latest]))
+
+    class Quotes(FakeSource):
+        def nav(self, fund):
+            history = super().nav(fund).loc[:"2026-11-19"]
+            return pd.concat([history, pair.to_frame("nav").assign(distribution=0)])
+
+        def close(self, ticker):
+            return pd.concat([super().close(ticker).loc[:"2026-11-19"], pair])
+
+        def fx(self, ticker):
+            return pd.DataFrame({"open": pair, "close": pair})
+
+    build(tmp_path, Quotes(), datetime(2026, 12, 1, 7, tzinfo=JST), config=config, registration=registration)
+    fund = json.loads((tmp_path / "latest.json").read_bytes())["funds"][0]
+    quotes = [fund["nav"], fund["proxy"]["index"], fund["proxy"]["fx"]]
+    assert [quote["change_pct"] for quote in quotes] == list(changes)
+    for quote in quotes:
+        assert quote["date"] == latest
+        assert quote["previous_date"] == previous and quote["previous_value"] == 100
+
+
+def test_stale_fx_opening_is_not_hidden_by_a_newer_close(tmp_path):
+    config, registration, _ = _small_build()
+    source = FakeSource(market_end="2026-11-25")
+    fx = pd.DataFrame({"open": 120.0, "close": 121.0}, index=source.dates)
+    fx.iloc[-3:, 0] = np.nan
+    source.fx = lambda ticker: fx
+    build(tmp_path, source, datetime(2026, 11, 25, 7, tzinfo=JST), config=config, registration=registration)
+    fund = json.loads((tmp_path / "latest.json").read_bytes())["funds"][0]
+    assert any("為替" in text and "2026-11-20 まで" in text for text in fund["status"]["warnings"])
+
+
+@pytest.mark.parametrize("invalid", [np.nan, 0, -1])
+def test_build_keeps_fx_open_and_close_independently(tmp_path, invalid):
+    config, registration, fund_id = _small_build()
+    source = FakeSource(fail_nav=True, market_end="2026-11-24")
+    fx = pd.DataFrame({"open": 120.0, "close": 121.0}, index=source.dates)
+    fx.iloc[-3:] = [[150.0, 121.0], [invalid, 122.0], [123.0, invalid]]
+    source.fx = lambda ticker: fx
+    build(tmp_path, source, datetime(2026, 11, 25, 7, tzinfo=JST), config=config, registration=registration)
+    fund = json.loads((tmp_path / "latest.json").read_bytes())["funds"][0]
+    series = json.loads((tmp_path / f"series/{fund_id}.json").read_bytes())
+    index = source.close(fund["proxy"]["index_ticker"])
+    assert series["proxy_jp"][-3:] == clean((index.iloc[[-4, -2, -1]] * [120, 123, 123]).tolist())
+    assert fund["proxy"]["fx"]["date"] == "2026-11-23"
+    assert fund["proxy"]["fx"]["value"] == 122
+    assert not any("為替" in warning for warning in fund["status"]["warnings"])
+
+
+@pytest.mark.parametrize(("stamp", "market_end", "nav_end"), [
+    ("2026-11-21T07:30", "2026-11-20", "2026-11-20"),
+    ("2026-11-22T07:30", "2026-11-20", "2026-11-20"),
+    ("2026-11-24T07:30", "2026-11-23", "2026-11-20"),
+    ("2026-11-25T07:30", "2026-11-24", "2026-11-24"),
+    ("2026-11-25T21:00", "2026-11-24", "2026-11-24"),
+    ("2026-11-25T21:00", "2026-11-24", "2026-11-25"),
+    ("2026-11-27T07:30", "2026-11-25", "2026-11-26"),
+    ("2027-01-04T07:30", "2026-12-31", "2026-12-30"),
+])
+def test_no_stale_warnings_on_calendar_boundaries(tmp_path, stamp, market_end, nav_end):
+    config, registration, _ = _small_build()
+    now = datetime.fromisoformat(stamp).replace(tzinfo=JST)
+    build(tmp_path, DatedSource(market_end, nav_end), now, config=config, registration=registration)
+    fund = json.loads((tmp_path / "latest.json").read_bytes())["funds"][0]
+    assert fund["status"]["warnings"] == []
+
+
+def test_stale_fx_vix_and_nav_warnings(tmp_path):
+    config, registration, _ = _small_build()
+
+    class StaleInputs(DecisionSource):
+        def close(self, ticker):
+            values = super().close(ticker)
+            return values.iloc[:-1] if ticker == "^VIX" else values
+
+        def fx(self, ticker):
+            return super().fx(ticker).iloc[:-2]
+
+    build(tmp_path, StaleInputs(market_end="2026-11-24"), datetime(2026, 11, 25, 7, tzinfo=JST),
+          config=config, registration=registration)
+    fund = json.loads((tmp_path / "latest.json").read_bytes())["funds"][0]
+    warnings = fund["status"]["warnings"]
+    assert len(warnings) == 3
+    for label, last in [("為替", "2026-11-20"), ("VIX", "2026-11-23"), ("基準価額", "2026-11-20")]:
+        assert any(label in text and "2026-11-24" in text and f"{last} まで" in text for text in warnings)
+    meta = json.loads((tmp_path / "meta.json").read_bytes())
+    assert meta["latest_close"]["stale"] == {}
+
+
 @pytest.mark.parametrize(("jst_day", "market_end", "expected", "warnings"), [
     (25, "2026-11-23", "2026-11-24",
      ["指数の直近の終値(2026-11-24)を取得できませんでした。2026-11-23 までの値で計算しています。"]),
@@ -371,7 +526,13 @@ def test_build_stale_index_warning(tmp_path, monkeypatch, jst_day, market_end, e
     config, registration, _ = _small_build()
     ticker = config["funds"][0]["proxy"]["index_ticker"]
     monkeypatch.setattr(ml, "MIN_TRAIN", 20)
-    build(tmp_path, FakeSource(market_end=market_end), datetime(2026, 11, jst_day, 9, tzinfo=JST),
+    class IndexSource(DatedSource):
+        def close(self, name):
+            values = super().close(name)
+            return values.loc[:market_end] if name == ticker else values
+
+    source = IndexSource(expected, f"2026-11-{jst_day - 1}")
+    build(tmp_path, source, datetime(2026, 11, jst_day, 9, tzinfo=JST),
           config=config, registration=registration)
 
     latest = json.loads((tmp_path / "latest.json").read_bytes())
@@ -392,7 +553,7 @@ def test_one_stale_index_preserves_other_fund_outputs(tmp_path, monkeypatch):
     monkeypatch.setattr(ml, "MIN_TRAIN", 20)
     out, logs = tmp_path / "out", tmp_path / "logs"
 
-    class OneStaleIndex(DecisionSource):
+    class OneStaleIndex(DatedSource):
         def close(self, ticker):
             values = super().close(ticker)
             return values.iloc[:-1] if ticker == stale_ticker else values
@@ -408,10 +569,10 @@ def test_one_stale_index_preserves_other_fund_outputs(tmp_path, monkeypatch):
         }
         return source
 
-    build(out, with_shared_notes(DecisionSource(market_end="2026-11-24")), now,
+    build(out, with_shared_notes(DatedSource("2026-11-24", "2026-11-24")), now,
           config=config, registration=registration)
     reference = _outputs(out)
-    build(out, with_shared_notes(OneStaleIndex(market_end="2026-11-24")), now,
+    build(out, with_shared_notes(OneStaleIndex("2026-11-24", "2026-11-24")), now,
           config=config, registration=registration, ledger=logs)
     files = _outputs(out)
 
@@ -431,6 +592,40 @@ def test_one_stale_index_preserves_other_fund_outputs(tmp_path, monkeypatch):
         fresh_row = json.loads(ledger.path_for(logs, entry, fresh_fund).read_bytes())
         assert (fresh_row["status"], fresh_row["reason"]) == ("ok", None)
         assert fresh_row["inputs"]["filled"] == [fresh_ticker, "^VIX", "^TNX", "DX-Y.NYB"]
+
+
+def test_intraday_close_waits_for_morning_before_ledger_ok(tmp_path, monkeypatch):
+    import yfinance as yf
+
+    config, registration, _ = _small_build()
+    fund = config["funds"][0]
+    history = DecisionSource(market_end="2026-11-24")
+    monkeypatch.setattr(ml, "MIN_TRAIN", 20)
+
+    class Ticker:
+        history_metadata = {}
+
+        def __init__(self, ticker, **kwargs):
+            self.ticker = ticker
+
+        def history(self, **kwargs):
+            return history.close(self.ticker).to_frame("Close")
+
+    monkeypatch.setattr(yf, "Ticker", Ticker)
+    source = fetch.DataSource()
+    source.fx = history.fx
+    source.nav = history.nav
+    out, logs = tmp_path / "out", tmp_path / "logs"
+    for hour, expected in [(3, "2026-11-23"), (7, "2026-11-24")]:
+        now = datetime(2026, 11, 25, hour, 30, tzinfo=JST)
+        monkeypatch.setattr(fetch, "_now", lambda: now)
+        build(out, source, now, run_kind="morning", config=config, registration=registration, ledger=logs)
+        latest = json.loads((out / "latest.json").read_bytes())["funds"][0]
+        assert latest["proxy"]["index"]["date"] == expected
+        for entry in registration["strategies"]:
+            rows = ledger.read(ledger.path_for(logs, entry, fund))
+            assert [row["status"] for row in rows.values()] == ([] if hour == 3 else ["ok"])
+            assert all(row["inputs"]["index"] == expected for row in rows.values())
 
 
 def test_build_records_close_notes_and_preserves_ledger_on_rerun(tmp_path, monkeypatch):

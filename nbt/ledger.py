@@ -10,12 +10,14 @@ from .calendar import is_business_day, is_order_day
 from .series import _domestic_range
 
 JST = timezone(timedelta(hours=9), "JST")
+# 米国の通常取引が終わる前の実行では記録しない。祝日明けの深夜は、終値の前でも今日の推定点ができる。
+OPENS = time(7)
 
 
 def is_decision_time(now, fund):
     local = now.astimezone(JST)
     cutoff = time.fromisoformat(fund["settlement"]["order_cutoff_jst"])
-    return is_business_day(local.date()) and local.time() < cutoff
+    return is_business_day(local.date()) and OPENS <= local.time() < cutoff
 
 
 def path_for(folder, entry, fund):

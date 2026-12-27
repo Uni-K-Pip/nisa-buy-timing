@@ -1,6 +1,6 @@
 import { businessDaysBetween } from "./calendar.js";
-import { cachedJSON, card, chip, details, el, facts, field, fundPicker, MODEL_VALID_NOTE, number, paragraph, percent,
-  probability, responsiveFigure, segmented, selectedFund, svg, table } from "./ui.js";
+import { card, chip, details, el, facts, field, fundPicker, MODEL_VALID_NOTE, number, paragraph, percent,
+  probability, relatedJSON, responsiveFigure, segmented, selectedFund, svg, table, updateWarning } from "./ui.js";
 import { clampPercent, evidenceHeading, evidenceStatus, intervalText, isPrimaryCondition, modelMetric, percentagePoints,
   signedPercent, signedPoints, symmetricAxis } from "./visual.js";
 
@@ -350,8 +350,12 @@ export function renderVerify(context) {
   const conditions = el("div", { class: "chips" });
   const dateRange = el("div", {});
   const file = encodeURIComponent(fund.id) + ".json";
-  Promise.all([cachedJSON(context, "./data/backtest/" + file), cachedJSON(context, "./data/ml/" + file)]).then(([results, model]) => {
+  const warning = el("div");
+  relatedJSON(context, "./data/backtest/" + file, "./data/ml/" + file).then(([results, model]) => {
     if (signal?.aborted) return;
+    const resultWarning = updateWarning(context, results, "この検証");
+    if (resultWarning) warning.append(resultWarning);
+    const modelWarning = updateWarning(context, model, "この機械学習の検証");
     const row = nearestGrid((results?.grid ?? []).filter(Boolean), plan, context.calendar);
     if (row) {
       conditions.replaceChildren(chip("期間 " + row.window + " 営業日"), chip(row.count + " 回に分ける"),
@@ -367,7 +371,8 @@ export function renderVerify(context) {
       row ? verdictCard(row, results?.evidence?.strategies?.score, period) : null,
       comparisonCard(results, row, period, context.selection, key, signal),
       forwardCard(results?.evidence, context.selection, key),
-      modelCard(model, fund.ml?.note, context, key, signal),
+      modelWarning,
+      modelCard(model, modelWarning ? null : fund.ml?.note, context, key, signal),
     ].filter(Boolean));
   }).catch(() => {
     if (!signal?.aborted) body.replaceChildren(paragraph("検証結果を取得できませんでした。", "notice warning"));
@@ -378,7 +383,7 @@ export function renderVerify(context) {
   return [card(fundPicker(context.funds, fund.id, id => { context.selection.verify = id; context.render(); }),
     planPicker ? field("比較する計画", planPicker) : null,
     paragraph(plan ? "計画の条件に最も近い検証を表示します。" : "既定の条件を表示します。", "secondary"),
-    conditions,
+    warning, conditions,
     segmented("検証の対象期間", PERIODS, period,
       value => { context.selection.verifyPeriod = value; context.render(); }),
     dateRange), body];

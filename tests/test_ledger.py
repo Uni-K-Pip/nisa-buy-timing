@@ -15,6 +15,9 @@ FUND = {"id": "demo", "order_closed_calendars": ["NYSE"],
 def test_jst_decision_time_includes_domestic_days_when_us_closed():
     assert ledger.is_decision_time(datetime(2026, 11, 26, 5, 59, tzinfo=timezone.utc), FUND)
     assert not ledger.is_decision_time(datetime(2026, 11, 26, 6, tzinfo=timezone.utc), FUND)
+    # 米国の終値が出る前は記録しない(祝日明けの深夜は、終値の前でも今日の推定点ができる)。
+    assert not ledger.is_decision_time(datetime(2026, 11, 24, 6, 59, tzinfo=ledger.JST), FUND)
+    assert ledger.is_decision_time(datetime(2026, 11, 24, 7, tzinfo=ledger.JST), FUND)
     assert not ledger.is_decision_time(datetime(2026, 11, 23, 9, tzinfo=ledger.JST), FUND)
     assert not ledger.is_decision_time(datetime(2026, 11, 28, 9, tzinfo=ledger.JST), FUND)
 

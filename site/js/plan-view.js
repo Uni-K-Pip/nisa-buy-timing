@@ -1,5 +1,6 @@
 import { parseDay } from "./calendar.js";
 import { allocateBudget, checkPlan } from "./plan.js";
+import { planProblem } from "./storage.js";
 import { bar, button, card, chip, details, el, emptyState, field, icon, input, installmentDots,
   ISSUE_LABELS, isPurchased, issueList, number, paragraph, select, STATUS_LABELS, statusChip } from "./ui.js";
 import { shortDay } from "./visual.js";
@@ -208,6 +209,11 @@ function editor(context, draft) {
         !plan.official_last_order_date.startsWith(String(plan.year) + "-"))) {
       yearEnd.open = true;
       note("公式の最終注文日は、対象年の日付を入力してください。");
+      return;
+    }
+    const problem = planProblem(plan);
+    if (problem) {
+      note(problem);
       return;
     }
     if (showChecks(plan).some(issue => issue.type === "error")) {

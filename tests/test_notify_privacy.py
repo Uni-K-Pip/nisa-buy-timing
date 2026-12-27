@@ -69,6 +69,123 @@ def test_crossing_and_date_rules(sample):
     assert len(notifications(config["rules"], latest, date(2026, 12, 22))[1]) == 5
 
 
+@pytest.mark.parametrize(("previous", "current", "limit", "body"), [
+    (82.299, 82.3, 82.3, "スコア 82.3"),
+    (82.299, 82.319, 82.31, "スコア 82.31"),
+    (82.299, 82.309, 82.31, None),
+    (82.299, 82.319, 82.315, "スコア 82.319"),
+    (79.99, 79.99999999999999, 79.995, "スコア 79.99999999999999"),
+])
+def test_score_crosses_at_full_precision_and_truncates_body(sample, previous, current, limit, body):
+    latest, _ = sample
+    latest["funds"][0]["score"].update(previous_value=previous, value=current)
+    _, messages = notifications({"funds": ["demo"], "score_at_least": limit}, latest, date(2026, 12, 22))
+    if body is None:
+        assert not messages
+    else:
+        assert messages[0]["body"].split("（")[0] == body
+
+
+@pytest.mark.parametrize(("previous", "current", "limit", "body"), [
+    (0.400001, 0.4, 0.4, "40.0%"),
+    (0.41, 0.400001, 0.4, None),
+    (0.41, 0.40051, 0.40051, "40.0%"),
+])
+def test_ml_crosses_at_full_precision_and_formats_body(sample, previous, current, limit, body):
+    latest, _ = sample
+    latest["funds"][0]["ml"].update(previous_probability=previous, probability=current)
+    rules = {"funds": ["demo"], "ml": {"enabled": True, "prob_at_most": limit}}
+    _, messages = notifications(rules, latest, date(2026, 12, 22))
+    if body is None:
+        assert not messages
+    else:
+        assert len(messages) == 1
+        assert body in messages[0]["body"]
+
+
+@pytest.mark.parametrize(("runs", "expected"), [
+    ([("2026-11-26", "2026-11-25"), ("2026-11-27", "2026-11-25")], [2, 0]),
+    ([("2026-11-25", "2026-11-24"), ("2026-11-26", "2026-11-25")], [2, 2]),
+    ([("2026-11-30", "2026-11-27"), ("2026-12-01", "2026-11-27")], [2, 0]),
+    ([("2026-11-24", "2026-11-20"), ("2026-11-25", "2026-11-20")], [0, 0]),
+])
+def test_index_crossing_only_for_new_us_session(sample, runs, expected):
+    latest, config = sample
+    fund = latest["funds"][0]
+    rules = {"levels": [{"fund_id": "demo", "kind": "index", "op": "<=", "value": 90}],
+             "drops": config["rules"]["drops"]}
+    for (run_day, quote_day), count in zip(runs, expected):
+        fund["proxy"]["index"]["date"] = quote_day
+        assert len(notifications(rules, latest, date.fromisoformat(run_day))[1]) == count
+
+
+def test_nav_crossing_across_japanese_holiday(sample):
+    latest, config = sample
+    latest["funds"][0]["nav"]["date"] = "2026-11-20"
+    rules = {"levels": config["rules"]["levels"],
+             "drops": [{"fund_id": "demo", "kind": "nav", "reference_value": 200, "pct": 50}]}
+    assert len(notifications(rules, latest, date(2026, 11, 23))[1]) == 2
+    assert not notifications(rules, latest, date(2026, 11, 24))[1]
+    latest["funds"][0]["nav"]["date"] = "2026-11-24"
+    assert len(notifications(rules, latest, date(2026, 11, 25))[1]) == 2
+
+
+def test_nav_published_before_a_late_morning_run_is_sent_once(sample):
+    latest, config = sample
+    latest["funds"][0]["nav"]["date"] = "2026-11-25"
+    rules = {"levels": config["rules"]["levels"]}
+    assert not notifications(rules, latest, date(2026, 11, 25))[1]
+    assert len(notifications(rules, latest, date(2026, 11, 26))[1]) == 1
+    assert not notifications(rules, latest, date(2026, 11, 27))[1]
+
+
+def test_signals_for_next_business_day_wait_through_japanese_holiday(sample):
+    latest, config = sample
+    for key in ("score", "ml"):
+        latest["funds"][0][key]["date"] = "2026-11-24"
+    rules = {key: config["rules"][key] for key in ("funds", "score_at_least", "ml")}
+    assert not notifications(rules, latest, date(2026, 11, 23))[1]
+    _, messages = notifications(rules, latest, date(2026, 11, 24))
+    assert [message["title"].split(":")[0] for message in messages] == [
+        "買い時シグナル", "実験モデルの参考情報",
+    ]
+
+
+@pytest.mark.parametrize(("signal_day", "expected"), [
+    ("2026-11-25", 0), ("2026-11-26", 2), ("2026-11-27", 0), (None, 2), ("invalid", 2), (123, 2),
+])
+def test_signals_require_todays_date_when_available(sample, signal_day, expected):
+    latest, config = sample
+    for key in ("score", "ml"):
+        latest["funds"][0][key]["date"] = signal_day
+    rules = {key: config["rules"][key] for key in ("funds", "score_at_least", "ml")}
+    assert len(notifications(rules, latest, date(2026, 11, 26))[1]) == expected
+
+
+@pytest.mark.parametrize("quote_day", [None, "invalid", 123])
+def test_quotes_with_unavailable_date_keep_crossing_rules(sample, quote_day):
+    latest, config = sample
+    fund = latest["funds"][0]
+    fund["nav"]["date"] = fund["proxy"]["index"]["date"] = quote_day
+    rules = {key: config["rules"][key] for key in ("levels", "drops")}
+    assert len(notifications(rules, latest, date(2026, 11, 27))[1]) == 2
+
+
+@pytest.mark.parametrize(("planned", "run_day", "expected"), [
+    ("2026-11-30", "2026-11-27", 1), ("2026-11-30", "2026-11-29", 0),
+    ("2026-11-30", "2026-11-30", 1),
+    ("2026-11-28", "2026-11-27", 1), ("2026-11-28", "2026-11-28", 0),
+    ("2026-12-01", "2026-11-30", 1), ("2026-12-01", "2026-12-01", 1),
+])
+def test_date_reminders_move_weekends_and_send_once(sample, planned, run_day, expected):
+    latest, _ = sample
+    reminder = {"fund_id": "demo", "date": planned, "label": "1回目", "days_before": [0, 1]}
+    rules = {"dates": [reminder, reminder.copy()]}
+    _, messages = notifications(rules, latest, date.fromisoformat(run_day))
+    assert len(messages) == expected
+    assert all(planned in message["body"] for message in messages)
+
+
 def test_notify_logs_only_the_outcome(sample, tmp_path, monkeypatch, capsys, clock):
     latest, config = sample
     (tmp_path / "latest.json").write_text(json.dumps(latest), encoding="utf-8")

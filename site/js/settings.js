@@ -1,11 +1,11 @@
 import { copyPayload, payloadHash, publicKeyBytes } from "./push.js";
-import { clearState, defaults, parseBackup } from "./storage.js";
+import { clearState, defaults, discardOriginal, originalKeys, parseBackup, readOriginal, uncopiedOriginal } from "./storage.js";
 import { button, card, checkboxRow, chip, el, field, icon, input, paragraph } from "./ui.js";
 
-function exportState(state) {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+function download(raw, name) {
+  const blob = new Blob([raw], { type: "application/json" });
   const url = URL.createObjectURL(blob);
-  const link = el("a", { href: url, download: "nbt-settings.json" });
+  const link = el("a", { href: url, download: name });
   document.body.append(link);
   link.click();
   link.remove();
@@ -177,7 +177,7 @@ function pushSection(context) {
       numeric("通知するスコア（空欄で無効）", "score_at_least", 100),
       numeric("ML の確率がこの値以下（%）", "ml_probability", 100, 100)),
     checkbox("計画に登録した価格・下落率の条件", "plan_prices"),
-    checkbox("購入予定日の前日と当日", "plan_dates"),
+    checkbox("購入予定日の前日と当日（土日に当たるときは直前の平日）", "plan_dates"),
     checkbox("年内受渡の最終注文日まで5・1国内営業日", "year_end"),
     checkbox("検証で有効な実験モデルの通知", "ml_enabled"));
   controls.addEventListener("change", showRuleStatus);
@@ -244,9 +244,35 @@ export function renderSettings(context) {
       file.value = "";
     }
   });
+  const originals = (originalKeys() ?? []).map((key, i) => {
+    const label = "元のデータの控え " + (i + 1);
+    return el("div", { class: "actions" },
+      button(label + " を書き出す", () => {
+        const raw = readOriginal(key);
+        if (raw === null) feedback.textContent = "控えを読み込めませんでした。";
+        else download(raw, "nbt-original-" + (i + 1) + ".json");
+      }),
+      button(label + " だけを削除", () => {
+        if (!confirm(label + " だけを削除しますか？ 現在の設定と購入計画は残ります。")) return;
+        if (!discardOriginal(key, context.state)) {
+          feedback.textContent = "控えを削除できませんでした。";
+          return;
+        }
+        context.render();
+      }, "danger"));
+  });
+  const uncopied = uncopiedOriginal();
+  if (uncopied !== null) {
+    originals.push(el("div", { class: "actions" },
+      button("読み込めなかった元のデータを書き出す", () => download(uncopied, "nbt-original.json"))));
+  }
   const clear = button("端末のデータを全削除", () => {
-    if (!confirm("この端末のウォッチ、設定、購入計画の保存内容を削除しますか？")) return;
-    context.replaceState(defaults(context.latest?.default_watch), clearState());
+    if (!confirm("この端末のウォッチ、設定、購入計画と、元のデータの控えをすべて削除しますか？")) return;
+    if (!clearState()) {
+      feedback.textContent = "端末のデータをすべて削除できませんでした。";
+      return;
+    }
+    context.replaceState(defaults(context.latest?.default_watch), true);
     context.render();
     context.showDisclaimer();
   }, "danger");
@@ -255,7 +281,9 @@ export function renderSettings(context) {
   return [
     watch, pushSection(context), dataLocations(),
     card(el("h2", {}, "この端末のデータ"),
-      el("div", { class: "actions" }, button("JSON に書き出す", () => exportState(context.state)), clear),
+      el("div", { class: "actions" }, button("JSON に書き出す", () =>
+        download(JSON.stringify(context.state, null, 2), "nbt-settings.json")), clear),
+      ...originals,
       field("書き出した JSON を読み込む", file), feedback),
     card(el("h2", {}, "アプリについて"),
       el("div", { class: "actions" }, button("注意書きを表示", context.showDisclaimer),
