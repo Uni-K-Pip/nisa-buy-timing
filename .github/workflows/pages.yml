@@ -4,20 +4,74 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: "30 22 * * 0-4"
-    - cron: "30 12 * * 1-5"
+    # 定時実行は数時間遅れて始まることがあり、遅れ方も日によって違う。毎時に起こし、
+    # 更新するかどうかは、実際に動いた時刻で gate が決める(朝と夜に 1 回ずつ)。
+    # 1 行(17 * * * *)にまとめない。遅れているリポジトリでは、同じ行の待っている回が
+    # まとめられて 1 日 3 回ほどに減る。行を分ければ、遅れても 1 行ずつ動く。
+    - cron: "17 0 * * *"
+    - cron: "17 1 * * *"
+    - cron: "17 2 * * *"
+    - cron: "17 3 * * *"
+    - cron: "17 4 * * *"
+    - cron: "17 5 * * *"
+    - cron: "17 6 * * *"
+    - cron: "17 7 * * *"
+    - cron: "17 8 * * *"
+    - cron: "17 9 * * *"
+    - cron: "17 10 * * *"
+    - cron: "17 11 * * *"
+    - cron: "17 12 * * *"
+    - cron: "17 13 * * *"
+    - cron: "17 14 * * *"
+    - cron: "17 15 * * *"
+    - cron: "17 16 * * *"
+    - cron: "17 17 * * *"
+    - cron: "17 18 * * *"
+    - cron: "17 19 * * *"
+    - cron: "17 20 * * *"
+    - cron: "17 21 * * *"
+    - cron: "17 22 * * *"
+    - cron: "17 23 * * *"
 permissions:
   contents: read
 concurrency:
   group: pages
   cancel-in-progress: false
+  # 待っている実行を、あとから来た定時の実行で取り消さない。
+  queue: max
 jobs:
+  # 更新する番かを先に決める。番でなければ、ここで終わる。
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      kind: ${{ steps.slot.outputs.kind }}
+      marker: ${{ steps.slot.outputs.marker }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: slot
+        run: python3 -m nbt.schedule --event "$GITHUB_EVENT_NAME" --repository "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   publish:
+    needs: gate
+    # 失敗したジョブだけをやり直すと gate は前の答えのままなので、定時の回では更新しない
+    # (次の毎時の回に任せる)。すぐ更新するには、全部のジョブをやり直すか、手動で実行する。
+    if: >-
+      ${{ needs.gate.outputs.kind != '' &&
+      (needs.gate.outputs.marker == '' || needs.gate.outputs.attempt == github.run_attempt) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pages: write
       id-token: write
+    outputs:
+      # ledger だけをやり直したときも、前に作った記録を受け取れるように名前を渡す。
+      rows: forward-log-${{ github.run_attempt }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -51,7 +105,7 @@ jobs:
       - run: python -m nbt.build --out site/data --run-kind "$RUN_KIND" ${LEDGER_DIR:+--ledger "$LEDGER_DIR"}
         env:
           VAPID_PUBLIC_KEY: ${{ vars.VAPID_PUBLIC_KEY }}
-          RUN_KIND: ${{ (github.event.schedule == '30 22 * * 0-4' && 'morning') || (github.event_name == 'schedule' && 'evening') || (github.event_name == 'push' && 'push') || 'manual' }}
+          RUN_KIND: ${{ needs.gate.outputs.kind }}
           LEDGER_DIR: ${{ steps.ledger.outputs.dir }}
       # このジョブはリポジトリへ書けない。台帳の記録は成果物として、書き込み権限を持つ次のジョブへ渡す。
       - name: Hand over the ledger rows
@@ -75,8 +129,27 @@ jobs:
         id: deployment
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
+      # この番の更新が済んだ印。次からの定時の実行は、これを見て何もせずに終わる。
+      # 通知の前に置く(通知に失敗しても、同じ通知を送り直さない)。
+      - name: Mark this slot as published
+        if: needs.gate.outputs.marker != ''
+        continue-on-error: true
+        run: echo "$MARKER" > "$RUNNER_TEMP/published.txt"
+        env:
+          MARKER: ${{ needs.gate.outputs.marker }}
+      - uses: actions/upload-artifact@v7
+        id: marker
+        if: needs.gate.outputs.marker != ''
+        continue-on-error: true
+        with:
+          name: ${{ needs.gate.outputs.marker }}
+          path: ${{ runner.temp }}/published.txt
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
+      # 印を残せなかったときは送らない(次の回も朝の番になり、そこで送る)。
       - run: python -m nbt.notify --send
-        if: github.event.schedule == '30 22 * * 0-4'
+        if: needs.gate.outputs.kind == 'morning' && steps.marker.outcome == 'success'
         continue-on-error: true
         env:
           PUSH_CONFIG: ${{ secrets.PUSH_CONFIG }}
@@ -87,17 +160,19 @@ jobs:
   # 依存パッケージのコードは動かさない(checkout も pip もしない)。
   ledger:
     needs: publish
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.publish.result != 'skipped' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Receive the ledger rows
         id: rows
+        # 名前が空だと、すべての成果物(配備用も)を受け取ってしまう。
+        if: needs.publish.outputs.rows != ''
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          name: forward-log-${{ github.run_attempt }}
+          name: ${{ needs.publish.outputs.rows }}
           path: rows
       - name: Append to the forward-log branch
         if: steps.rows.outcome == 'success'
