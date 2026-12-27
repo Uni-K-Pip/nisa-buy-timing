@@ -106,6 +106,9 @@ def notifications(rules, latest, today):
             oldest_date = prior_us_session + timedelta(days=1) if quote_kind == "index" else prior_weekday
             if quote_date is not None and quote_date < oldest_date:
                 continue
+            # 遅れた朝の回では、今日の基準価額が公表済みのことがある。翌朝の回に 1 回だけ知らせる。
+            if quote_kind != "index" and quote_date is not None and quote_date >= today:
+                continue
             if kind == "levels":
                 limit = rule.get("value") if rule.get("op") == "<=" else None
             else:

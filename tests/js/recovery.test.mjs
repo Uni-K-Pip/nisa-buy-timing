@@ -183,3 +183,19 @@ test("保存停止中の同意と書き出し案内", async () => {
   assert.equal(saved.getItem(key), "不正");
   assert.match(status.textContent, /控え.*保存.*書き出/);
 });
+
+test("控えを作れなくても、設定から元のデータを書き出せる", async t => {
+  // 保存を止めるので、ほかの試験のあとに置く(同じ storage.js を使う)。
+  const saved = storage(broken);
+  const write = saved.setItem;
+  saved.setItem = () => { throw new Error(); };
+  const { view, tab } = browser({}, saved);
+  await import("../../site/js/app.js?uncopied");
+  saved.setItem = write;
+  tab("settings");
+  let file;
+  t.mock.method(URL, "createObjectURL", blob => { file = blob; return "blob:test"; });
+  view.find("button", /元のデータ.*書き出/).click();
+  assert.equal(await file.text(), broken);
+  assert.equal(saved.getItem(key), broken);
+});

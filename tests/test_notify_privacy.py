@@ -128,6 +128,15 @@ def test_nav_crossing_across_japanese_holiday(sample):
     assert len(notifications(rules, latest, date(2026, 11, 25))[1]) == 2
 
 
+def test_nav_published_before_a_late_morning_run_is_sent_once(sample):
+    latest, config = sample
+    latest["funds"][0]["nav"]["date"] = "2026-11-25"
+    rules = {"levels": config["rules"]["levels"]}
+    assert not notifications(rules, latest, date(2026, 11, 25))[1]
+    assert len(notifications(rules, latest, date(2026, 11, 26))[1]) == 1
+    assert not notifications(rules, latest, date(2026, 11, 27))[1]
+
+
 def test_signals_for_next_business_day_wait_through_japanese_holiday(sample):
     latest, config = sample
     for key in ("score", "ml"):

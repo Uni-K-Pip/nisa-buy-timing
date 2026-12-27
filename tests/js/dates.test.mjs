@@ -31,13 +31,13 @@ function todayText(time, { generatedAt, scoreDate, holidays = calendar, settleme
   }
 }
 
-test("営業日の9時から当日6時より前の朝更新を警告する", () => {
-  const generatedAt = "2026-12-21T20:59:59Z";
+test("営業日の9時から当日7時より前の朝更新を警告する", () => {
+  const generatedAt = "2026-12-21T21:59:59Z";
   assert.ok(!todayText("2026-12-22T08:59:59+09:00", { generatedAt }).includes(morningWarning));
   assert.ok(todayText("2026-12-22T09:00:00+09:00", { generatedAt })
-    .includes(morningWarning + "2026-12-22 05:59 JSTに作った値を表示しています。"));
+    .includes(morningWarning + "2026-12-22 06:59 JSTに作った値を表示しています。"));
   assert.ok(!todayText("2026-12-22T09:00:00+09:00", {
-    generatedAt: "2026-12-21T21:00:00Z",
+    generatedAt: "2026-12-21T22:00:00Z",
   }).includes(morningWarning));
 });
 

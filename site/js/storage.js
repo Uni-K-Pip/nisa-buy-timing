@@ -126,6 +126,22 @@ export function readOriginal(key) {
   }
 }
 
+// 控えを作れなかったときも、読めない元のデータを画面から取り出せるようにする。
+export function uncopiedOriginal() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw === null || originalKeys()?.some(key => localStorage.getItem(key) === raw)) return null;
+    try {
+      if (validState(JSON.parse(raw))) return null;
+    } catch {
+      // JSON でない場合も、元のまま返す。
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
 function keepOriginal(raw) {
   try {
     const keys = originalKeys();

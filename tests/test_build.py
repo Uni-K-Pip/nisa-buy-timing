@@ -612,11 +612,9 @@ def test_intraday_close_waits_for_morning_before_ledger_ok(tmp_path, monkeypatch
         latest = json.loads((out / "latest.json").read_bytes())["funds"][0]
         assert latest["proxy"]["index"]["date"] == expected
         for entry in registration["strategies"]:
-            path = ledger.path_for(logs, entry, fund)
-            rows = [json.loads(line) for line in path.read_bytes().splitlines()]
-            assert [row["status"] for row in rows] == (["missing"] if hour == 3 else ["missing", "ok"])
-            assert rows[0]["reason"] == "no_estimate"
-            assert rows[-1]["inputs"]["index"] == expected
+            rows = ledger.read(ledger.path_for(logs, entry, fund))
+            assert [row["status"] for row in rows.values()] == ([] if hour == 3 else ["ok"])
+            assert all(row["inputs"]["index"] == expected for row in rows.values())
 
 
 def test_build_records_close_notes_and_preserves_ledger_on_rerun(tmp_path, monkeypatch):

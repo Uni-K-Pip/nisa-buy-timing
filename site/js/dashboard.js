@@ -155,7 +155,7 @@ function weekday(day) {
 
 function morningUpdateWarning(stamp, current, calendar) {
   const day = current.slice(0, 10);
-  if (!stamp || current.slice(11, 16) < "09:00" || stamp >= day + "T06:00" ||
+  if (!stamp || current.slice(11, 16) < "09:00" || stamp >= day + "T07:00" ||
       !(calendar ? isBusinessDay(day, calendar) : weekday(day))) return null;
   return "今日の朝の更新はまだです。" + stamp.replace("T", " ").slice(0, 16) +
     " JSTに作った値を表示しています。";

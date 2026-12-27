@@ -1,5 +1,5 @@
 import { copyPayload, payloadHash, publicKeyBytes } from "./push.js";
-import { clearState, defaults, originalKeys, parseBackup, readOriginal, removeOriginal } from "./storage.js";
+import { clearState, defaults, originalKeys, parseBackup, readOriginal, removeOriginal, uncopiedOriginal } from "./storage.js";
 import { button, card, checkboxRow, chip, el, field, icon, input, paragraph } from "./ui.js";
 
 function download(raw, name) {
@@ -261,6 +261,11 @@ export function renderSettings(context) {
         context.render();
       }, "danger"));
   });
+  const uncopied = uncopiedOriginal();
+  if (uncopied !== null) {
+    originals.push(el("div", { class: "actions" },
+      button("読み込めなかった元のデータを書き出す", () => download(uncopied, "nbt-original.json"))));
+  }
   const clear = button("端末のデータを全削除", () => {
     if (!confirm("この端末のウォッチ、設定、購入計画と、元のデータの控えをすべて削除しますか？")) return;
     if (!clearState()) {
