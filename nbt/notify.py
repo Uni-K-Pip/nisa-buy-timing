@@ -1,6 +1,8 @@
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as wall_time
+from decimal import Decimal, ROUND_DOWN
 from io import StringIO
 import json
 import logging
@@ -11,7 +13,8 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from .calendar import business_days_between, is_business_day
+from .calendar import business_days_between, is_business_day, latest_us_session, previous_weekday
+from .series import truncate_score
 
 ROOT = Path(__file__).resolve().parents[1]
 JST = timezone(timedelta(hours=9), "JST")
@@ -38,10 +41,27 @@ def price_quote(fund, kind):
     return {}
 
 
+def source_date(record):
+    try:
+        return date.fromisoformat(record.get("date"))
+    except (TypeError, ValueError):
+        return None
+
+
+def probability_text(probability, limit):
+    displayed = f"{probability:.1%}"
+    if Decimal(displayed[:-1]) > Decimal(str(limit)) * 100:
+        percent = Decimal(str(probability)) * 100
+        displayed = f"{percent.quantize(Decimal('0.1'), rounding=ROUND_DOWN)}%"
+    return displayed
+
+
 def notifications(rules, latest, today):
     funds = {fund["id"]: fund for fund in latest["funds"]}
     messages = []
     count = 0
+    prior_weekday = previous_weekday(today)
+    prior_us_session = latest_us_session(datetime.combine(prior_weekday, wall_time(7, 30), JST))
 
     def add(fund, heading, body):
         messages.append({"title": f"{heading}: {fund['short_name']}", "body": body, "url": "./"})
@@ -54,20 +74,25 @@ def notifications(rules, latest, today):
         limit = rules.get("score_at_least")
         if number(limit):
             count += 1
-            if crossed(score.get("previous_value"), score.get("value"), limit, above=True):
+            if source_date(score) in (None, today) and crossed(
+                score.get("previous_value"), score.get("value"), limit, above=True
+            ):
                 reason = next((item for item in score.get("elements", []) if item["key"] == "dd252"), None)
                 detail = f"{reason['description']}。" if reason else ""
+                value = truncate_score(score["value"])
                 add(fund, "買い時シグナル",
-                    f"スコア {score['value']:g}（{score['category_name']}）。{detail}判断と注文はご自身で。")
+                    f"スコア {value:g}（{score['category_name']}）。{detail}判断と注文はご自身で。")
         ml = rules.get("ml", {})
         if ml.get("enabled"):
             count += 1
             experiment = fund.get("ml", {})
-            if experiment.get("valid") and crossed(
-                experiment.get("previous_probability"), experiment.get("probability"), ml.get("prob_at_most")
+            limit = ml.get("prob_at_most")
+            if experiment.get("valid") and source_date(experiment) in (None, today) and crossed(
+                experiment.get("previous_probability"), experiment.get("probability"), limit
             ):
+                probability = probability_text(experiment["probability"], limit)
                 add(fund, "実験モデルの参考情報",
-                    f"20営業日待てば安く買えた確率 {experiment['probability']:.1%}。判断と注文はご自身で。")
+                    f"20営業日待てば安く買えた確率 {probability}。判断と注文はご自身で。")
 
     for kind in ("levels", "drops"):
         for rule in rules.get(kind, []):
@@ -75,7 +100,12 @@ def notifications(rules, latest, today):
             fund = funds.get(rule.get("fund_id"))
             if fund is None:
                 continue
-            quote = price_quote(fund, rule.get("kind"))
+            quote_kind = rule.get("kind")
+            quote = price_quote(fund, quote_kind)
+            quote_date = source_date(quote)
+            oldest_date = prior_us_session + timedelta(days=1) if quote_kind == "index" else prior_weekday
+            if quote_date is not None and quote_date < oldest_date:
+                continue
             if kind == "levels":
                 limit = rule.get("value") if rule.get("op") == "<=" else None
             else:
@@ -85,14 +115,22 @@ def notifications(rules, latest, today):
                 name = "指数" if rule["kind"] == "index" else "基準価額"
                 add(fund, "価格の条件", f"{name}が設定した条件に達しました。判断と注文はご自身で。")
 
+    reminders = set()
+    # 金曜の実行では土曜と日曜に当たる通知も扱う。
+    reminder_offsets = range(3 if today.weekday() == 4 else 1)
     for rule in rules.get("dates", []):
         count += 1
         fund = funds.get(rule.get("fund_id"))
-        if fund is None:
+        if fund is None or today.weekday() >= 5:
             continue
         planned = date.fromisoformat(rule["date"])
-        if (planned - today).days in rule.get("days_before", []):
-            add(fund, "予定日の確認", f"{rule['label']}の購入予定日 {planned}。注文済みなら不要です。")
+        remaining = (planned - today).days
+        days_before = rule.get("days_before", [])
+        if any(remaining - offset in days_before for offset in reminder_offsets):
+            key = (fund["id"], planned, rule["label"])
+            if key not in reminders:
+                reminders.add(key)
+                add(fund, "予定日の確認", f"{rule['label']}の購入予定日 {planned}。注文済みなら不要です。")
 
     year_end = rules.get("year_end", {})
     for fund_id in dict.fromkeys(year_end.get("fund_ids", [])):

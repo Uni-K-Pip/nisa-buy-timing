@@ -1,4 +1,4 @@
-import { businessDaysBetween, lastOrderDay, orderSchedule, parseDay } from "./calendar.js";
+import { addDays, businessDaysBetween, isBusinessDay, jstStamp, lastOrderDay, orderSchedule, parseDay } from "./calendar.js";
 import { checkPlan } from "./plan.js";
 import { bar, button, card, chip, details, el, emptyState, icon, installmentDots, issueList,
   MODEL_VALID_NOTE, movementChip, number, paragraph, percent, probability, svg, table, zoneLegend, zonePill } from "./ui.js";
@@ -89,7 +89,7 @@ function deadlineBanner(deadline, params, context) {
 function scoreBreakdown(elements, score) {
   return el("section", { class: "fund-section" }, el("h3", {}, "なぜこのスコア？"),
     Number.isFinite(score) ? paragraph("棒が長いほど、その見方では安い水準です。スコアの正確な値は " +
-      number(score) + " / 100。", "secondary") : null,
+      score.toLocaleString("ja-JP", { maximumFractionDigits: 2, roundingMode: "trunc" }) + " / 100。", "secondary") : null,
     !elements.length ? paragraph("表示できる内訳がありません。", "secondary") : null,
     ...elements.map(({ key, value, percentile, description }) => {
       const cheapness = Number.isFinite(percentile) ? 100 - percentile : null;
@@ -148,20 +148,45 @@ const GLOSSARY = [
   ["スコア", "この投信の過去5年の中での安さを0〜100で示した参考指標です。"],
 ];
 
-function todayCard(fund, context) {
+function weekday(day) {
+  const dayOfWeek = new Date(parseDay(day)).getUTCDay();
+  return dayOfWeek !== 0 && dayOfWeek !== 6;
+}
+
+function morningUpdateWarning(stamp, current, calendar) {
+  const day = current.slice(0, 10);
+  if (!stamp || current.slice(11, 16) < "09:00" || stamp >= day + "T06:00" ||
+      !(calendar ? isBusinessDay(day, calendar) : weekday(day))) return null;
+  return "今日の朝の更新はまだです。" + stamp.replace("T", " ").slice(0, 16) +
+    " JSTに作った値を表示しています。";
+}
+
+function priceIsStale(date, today, calendar) {
+  if (parseDay(date) === null || date >= today) return false;
+  if (calendar) return businessDaysBetween(date, today, calendar) > 2;
+  let count = 0;
+  for (let day = date; day < today;) {
+    day = addDays(day, 1);
+    if (weekday(day) && ++count > 5) return true;
+  }
+  return false;
+}
+
+function todayCard(fund, context, now, time) {
   const score = fund.score ?? {};
   const zone = zoneOf(score.value);
   const params = { ...fund.settlement, order_closed_calendars: fund.settlement?.order_closed_calendars ?? [] };
   const proxy = fund.proxy ?? {};
   const plans = context.state.plans.filter(plan => plan.fund_id === fund.id);
-  const outdated = parseDay(score.date) !== null && context.calendar &&
-    businessDaysBetween(score.date, context.today, context.calendar) > 2;
+  const outdated = priceIsStale(score.date, context.today, context.calendar);
   const year = Number(context.today.slice(0, 4));
   const knownYear = context.calendar && context.calendarYears?.includes(year) &&
     Number.isFinite(params.settle_bd_from_order) && Number.isFinite(params.trade_lag_bd);
   const deadline = knownYear ? lastOrderDay(year, params.settle_bd_from_order, context.calendar,
     params.order_closed_calendars) : params.last_order_date;
-  const upcoming = (knownYear ? orderSchedule(params, context.calendar) : params.upcoming_orders) ?? [];
+  const earliest = time >= params.order_cutoff_jst ? addDays(context.today, 1) : context.today;
+  const upcoming = knownYear ? orderSchedule(params, context.calendar, now)
+    : (params.upcoming_orders ?? []).filter(row => row.order_date >= earliest);
   return card(
     el("div", { class: "section-heading" }, el("h2", {}, fund.name),
       chip(shortDay(score.date) + (score.date ? " 時点" : ""), "date-chip")),
@@ -189,15 +214,20 @@ function todayCard(fund, context) {
       [el("dt", {}, term), el("dd", {}, description)]))], context.selection, fund.id + ":glossary"));
 }
 
-export function renderToday(context) {
+export function renderToday(context, now = new Date()) {
+  const current = jstStamp(now.getTime());
+  context = { ...context, today: current.slice(0, 10) };
   const watch = context.funds.filter(fund => context.state.watch.includes(fund.id));
-  const stamp = context.latest?.generated_at;
+  const generatedAt = context.latest?.generated_at;
+  const stamp = jstStamp(Date.parse(generatedAt));
+  const morningWarning = morningUpdateWarning(stamp, current, context.calendar);
   return [
     context.latest ? paragraph("データ更新 " + (stamp ? stamp.replace("T", " ").slice(0, 16) + " JST" : "—"), "secondary")
       : paragraph("データを取得できませんでした。通信を確認して開き直してください。", "notice warning"),
+    morningWarning ? paragraph(morningWarning, "notice warning") : null,
     context.state.guide_closed ? null : guide(context),
     context.latest && !watch.length ? emptyState("gauge", "ウォッチ中の銘柄がありません",
       "設定でウォッチする銘柄を選ぶと、ここにスコアが出ます。") : null,
-    ...watch.map(fund => todayCard(fund, context)),
+    ...watch.map(fund => todayCard(fund, context, now, current.slice(11, 16))),
   ];
 }

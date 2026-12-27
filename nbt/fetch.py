@@ -9,21 +9,29 @@ import pandas as pd
 import requests
 
 from .calendar import is_business_day
+from .series import valid_fx
 
 NAV_URL = "https://toushin-lib.fwg.ne.jp/FdsWeb/FDST030000/csv-file-download"
 USER_AGENT = "nisa-buy-timing/0.1 (+https://github.com/Uni-K-Pip/nisa-buy-timing)"
 
 
 def parse_nav(content):
-    frame = pd.read_csv(StringIO(content.decode("cp932")), dtype="str")
+    frame = pd.read_csv(StringIO(content.decode("cp932")), dtype="str", keep_default_na=False)
     dates = pd.to_datetime(frame["年月日"].str.strip(), format="%Y年%m月%d日", errors="coerce")
 
-    def numbers(column):
-        return pd.to_numeric(frame[column].str.replace(",", "", regex=False).str.strip(), errors="coerce")
+    def numbers(values):
+        return pd.to_numeric(values.str.replace(",", "", regex=False), errors="coerce")
 
+    distribution_text = frame["分配金"].str.strip()
+    grouped = distribution_text[distribution_text.str.contains(",")]
+    if not grouped.str.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?").all():
+        raise ValueError("invalid distribution")
+    distribution = numbers(distribution_text.replace("", "0"))
+    if not distribution.map(isfinite).all():
+        raise ValueError("invalid distribution")
     result = pd.DataFrame({
-        "nav": numbers("基準価額(円)").to_numpy(),
-        "distribution": numbers("分配金").fillna(0).to_numpy(),
+        "nav": numbers(frame["基準価額(円)"].str.strip()).to_numpy(),
+        "distribution": distribution.to_numpy(),
     }, index=pd.DatetimeIndex(dates))
     result = result.loc[result.index.notna() & result["nav"].gt(0)]
     result = result.loc[~result.index.duplicated(keep="last")].sort_index()
@@ -49,12 +57,12 @@ def _now():
 def _exchange_time(value, zone):
     if isinstance(value, Integral):
         value = pd.to_datetime(value, unit="s", utc=True, errors="coerce")
-    if pd.isna(value) or not isinstance(value, datetime) or value.tzinfo is None:
+    if not isinstance(value, datetime) or pd.isna(value) or value.tzinfo is None:
         return None
     return value.astimezone(zone)
 
 
-def fill_latest_close(prices, meta, fetched_at):
+def fill_latest_close(prices, meta, fetched_at, *, before_cutoff=False):
     """最後の行の終値だけが欠けているとき、同じ応答の通常取引の最新値で補う(3.3)。"""
     close = prices["Close"].copy()
     if close.empty or pd.notna(close.iloc[-1]):
@@ -71,9 +79,11 @@ def fill_latest_close(prices, meta, fetched_at):
 
     if not is_business_day(day, "NYSE"):
         return unfilled("not_trading_day")
+    if not isinstance(meta, dict):
+        return unfilled("no_price")
     price = meta.get("regularMarketPrice")
     zone_name = meta.get("exchangeTimezoneName")
-    if not isinstance(price, Real) or not isfinite(price) or not zone_name:
+    if not isinstance(price, Real) or not isfinite(price) or not isinstance(zone_name, str) or not zone_name:
         return unfilled("no_price")
     try:
         zone = ZoneInfo(zone_name)
@@ -85,12 +95,14 @@ def fill_latest_close(prices, meta, fetched_at):
     if price_time.date() != day:
         return unfilled("date_mismatch")
 
-    periods = meta.get("currentTradingPeriod") or {}
-    regular = periods.get("regular") or {}
+    periods = meta.get("currentTradingPeriod")
+    regular = periods.get("regular") if isinstance(periods, dict) else None
+    if not isinstance(regular, dict):
+        return unfilled("session_unknown")
     end = _exchange_time(regular.get("end"), zone)
     if end is None or end.date() < day:
         return unfilled("session_unknown")
-    if end.date() == day and fetched_at < end:
+    if before_cutoff or (end.date() == day and fetched_at < end):
         return unfilled("session_open")
 
     high, low = prices["High"].iloc[-1], prices["Low"].iloc[-1]
@@ -138,13 +150,22 @@ class DataSource:
                 fetched_at = _now()
                 if prices.empty:
                     raise ValueError("empty market series")
-                prices = prices.tz_localize(None)
-                close, note = fill_latest_close(prices, symbol.history_metadata, fetched_at)
+                fetched_ny = fetched_at.astimezone(ZoneInfo("America/New_York"))
+                today = pd.Timestamp(fetched_ny.date())
+                before_cutoff = fetched_ny.hour < 16
+                prices = prices.tz_localize(None).sort_index()
+                prices = prices.loc[prices.index < today + pd.Timedelta(days=1)]
+                close, note = fill_latest_close(
+                    prices, symbol.history_metadata, fetched_at,
+                    before_cutoff=before_cutoff and not prices.empty and prices.index[-1] >= today,
+                )
+            if before_cutoff:
+                close = close.loc[close.index < today]
             if note is None:
                 self.close_notes.pop(ticker, None)
             else:
                 self.close_notes[ticker] = note
-            close = close.dropna().sort_index()
+            close = close.dropna()
             if close.empty:
                 raise ValueError("empty market close")
             return close
@@ -163,11 +184,9 @@ class DataSource:
                 )
             if prices.empty:
                 raise ValueError("empty market series")
-            opening, closing = prices["Open"], prices["Close"]
-            if isinstance(opening, pd.DataFrame):
-                opening, closing = opening[ticker], closing[ticker]
-            values = pd.DataFrame({"open": opening, "close": closing}).dropna().sort_index()
-            values = values.loc[values.gt(0).all(axis=1)]
+            if isinstance(prices.columns, pd.MultiIndex):
+                prices = prices.xs(ticker, axis=1, level=1)
+            values = valid_fx(prices.rename(columns={"Open": "open", "Close": "close"}))
             if values.empty:
                 raise ValueError("empty market FX")
             return values

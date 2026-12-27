@@ -1,3 +1,4 @@
+import { jstStamp } from "./calendar.js";
 import { clampPercent, number, ZONES } from "./visual.js";
 
 export { number, percent, probability } from "./visual.js";
@@ -164,11 +165,42 @@ export async function getJSON(path) {
 export function cachedJSON(context, path) {
   const cache = (context.dataCache ??= new Map());
   if (!cache.has(path)) {
-    const request = getJSON(path);
+    const previous = context.previousCache?.get(path);
+    const request = previous ? getJSON(path).catch(() => previous) : getJSON(path);
     request.catch(() => cache.delete(path));
     cache.set(path, request);
   }
   return cache.get(path);
+}
+
+function sameUpdate(context, data) {
+  return Boolean(data?.generated_at) && data.generated_at === context.latest?.generated_at;
+}
+
+// 検証と ML は一緒に取り直す。再取得にも失敗したら手元の値を日時付きで残す。
+export async function relatedJSON(context, ...paths) {
+  const signal = context.renderSignal;
+  const data = await Promise.all(paths.map(path => cachedJSON(context, path)));
+  if (signal?.aborted || !context.refresh || context.retried.has(paths[0]) ||
+      data.every(item => sameUpdate(context, item))) return data;
+  const retry = new Map();
+  paths.forEach((path, i) => {
+    context.retried.add(path);
+    retry.set(path, getJSON(path).catch(() => data[i]));
+  });
+  await context.refresh(retry);
+  return Promise.all(retry.values());
+}
+
+export function updateWarning(context, data, label) {
+  if (sameUpdate(context, data)) return null;
+  const time = stamp => jstStamp(Date.parse(stamp))?.replace("T", " ").slice(0, 16);
+  const source = time(data?.generated_at);
+  const latest = time(context.latest?.generated_at);
+  const current = "今日の画面の値（" + (latest ? latest + " JST" : "更新日時が不明") + "）";
+  const text = source ? label + "は " + source + " JST の更新分です。" : label + "の更新日時は不明です。";
+  return paragraph(text + current + (source && latest ? "とは違う更新分です。" : "と同じ更新分か確認できません。"),
+    "notice warning");
 }
 
 export function selectedFund(context, value) {

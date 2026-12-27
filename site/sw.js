@@ -1,4 +1,4 @@
-const VERSION = "v0.3";
+const VERSION = "v0.4";
 const SHELL = "nbt-shell-" + VERSION;
 const DATA = "nbt-data-" + VERSION;
 const SCOPE = new URL(self.registration.scope);
@@ -81,7 +81,14 @@ self.addEventListener("notificationclick", event => {
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const open = windows.find(client => client.url.startsWith(SCOPE.href));
-    if (open) await open.focus();
-    else await self.clients.openWindow(SCOPE.href);
+    if (open) {
+      try {
+        await open.focus();
+      } finally {
+        open.postMessage({ type: "refresh" });
+      }
+    } else {
+      await self.clients.openWindow(SCOPE.href);
+    }
   })());
 });

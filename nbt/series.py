@@ -1,7 +1,14 @@
+from decimal import Decimal, ROUND_DOWN
+
 import numpy as np
 import pandas as pd
 
 from .calendar import DAY, add_business_days, is_business_day
+
+
+def truncate_score(value):
+    """区分の境を越えないよう、表示する点数だけを小数第2位までにする。"""
+    return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_DOWN))
 
 
 def adjusted_nav(frame):
@@ -19,11 +26,24 @@ def domestic_dates(values):
     return mapped.loc[~mapped.index.duplicated(keep="last")]
 
 
+def valid_fx(frame):
+    """同じ日でも始値と終値はそれぞれ独立に採用する。"""
+    values = frame.reindex(columns=["open", "close"]).astype(float)
+    values = values.where(values.gt(0) & np.isfinite(values)).dropna(how="all")
+    if values.index.has_duplicates:
+        return values.groupby(level=0).last()
+    return values.sort_index()
+
+
 def morning_fx(fx, days):
+    fx = valid_fx(fx)
     if fx.empty:
         return pd.Series(dtype=float, index=days[:0])
     opening = fx["open"].dropna().reindex(days, method="ffill")
-    return opening.mask(days > fx.index[-1], fx["close"].iloc[-1])
+    # 日足のある日は朝の始値だけを使う。翌日以降は新しい日の値を優先する。
+    last = fx.iloc[-1]
+    latest = last["close"] if pd.notna(last["close"]) else last["open"]
+    return opening.mask(days > fx.index[-1], latest)
 
 
 def remove_fx_outliers(fx):

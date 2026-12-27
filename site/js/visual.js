@@ -146,7 +146,7 @@ export function zoneDescription(zone) {
 
 const EVIDENCE_STATUSES = new Map([
   ["unconfirmed", { label: "有効性未確認", tone: "neutral",
-    description: "過去データでは、偶然と区別できる差を確認できていません。" }],
+    description: "過去データでは、有効とする基準を満たす差を確認できていません。" }],
   ["unfavorable", { label: "過去は不利", tone: "warning",
     description: "過去データでは、平均で高く買う結果でした（95% 区間がゼロより上）。" }],
   ["candidate", { label: "候補", tone: "candidate",

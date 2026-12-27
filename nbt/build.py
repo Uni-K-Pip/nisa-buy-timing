@@ -9,10 +9,13 @@ import numpy as np
 import pandas as pd
 
 from . import backtest, indicators, ledger as forward_log, macro, ml, score, validation
-from .calendar import export_calendar, latest_us_session
+from .calendar import add_business_days, export_calendar, latest_us_session, previous_weekday
 from .fetch import DataSource
 from .ledger import JST
-from .series import _domestic_range, domestic_dates, estimated_series, latest_estimate, nowcast, price_series, remove_fx_outliers
+from .series import (
+    _domestic_range, domestic_dates, estimated_series, latest_estimate, nowcast, price_series,
+    remove_fx_outliers, truncate_score, valid_fx,
+)
 from .settlement import settlement_summary
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,15 +32,27 @@ FRACTION_KEYS = {
     "auc_ci", "brier_skill_ci", "auc_confirmed", "auc_estimate", "brier_skill_confirmed",
     "brier_skill_estimate", "prob_abs_diff_mean", "prob_abs_diff_p95", "probability_at_most", "level", "signal", "close",
 }
+# 通知のまたぎと区分の判定に使う値。内訳や価格は従来の桁数で出す。
+UNROUNDED_FIELDS = {
+    ("funds", "score", "value"), ("funds", "score", "previous_value"),
+    ("funds", "score", "confirmed", "value"),
+    ("funds", "ml", "probability"), ("funds", "ml", "previous_probability"),
+}
 
 
-def clean(value, digits=2):
+def clean(value, digits=2, *, path=()):
     if isinstance(value, dict):
-        return {key: clean(item, 4 if key in FRACTION_KEYS else 2) for key, item in value.items()}
+        return {key: clean(item, 4 if key in FRACTION_KEYS else 2, path=path + (key,)) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
-        return [clean(item, digits) for item in value]
+        return [clean(item, digits, path=path) for item in value]
     if isinstance(value, (float, np.floating)):
-        return round(float(value), digits) if math.isfinite(value) else None
+        if not math.isfinite(value):
+            return None
+        if path in UNROUNDED_FIELDS:
+            return float(value)
+        if path == ("score",):
+            return truncate_score(value)
+        return round(float(value), digits)
     if isinstance(value, np.bool_):
         return bool(value)
     if isinstance(value, np.integer):
@@ -56,15 +71,18 @@ def write_json(path, value, *, prepared=False):
         temp.unlink(missing_ok=True)
 
 
-def quote(values):
+def quote(values, market="JP"):
     if values.empty:
         return None
+    day = values.index[-1].date()
+    expected = previous_weekday(day) if market == "FX" else add_business_days(day, -1, market)
     latest = values.iloc[-1]
     previous = values.iloc[-2] if len(values) > 1 else None
+    previous_day = values.index[-2].date() if len(values) > 1 else None
     return {
-        "date": values.index[-1].date().isoformat(), "value": latest,
-        "change_pct": (latest / previous - 1) * 100 if previous is not None else None,
-        "previous_value": previous,
+        "date": day.isoformat(), "value": latest,
+        "change_pct": (latest / previous - 1) * 100 if previous_day == expected else None,
+        "previous_value": previous, "previous_date": previous_day.isoformat() if previous_day else None,
     }
 
 
@@ -167,6 +185,7 @@ def build(out, source=None, now=None, run_kind="manual", config=None, registrati
     source = DataSource() if source is None else source
     now = datetime.now(JST) if now is None else now.astimezone(JST)
     expected_us_date = latest_us_session(now).isoformat()
+    expected_nav_date = add_business_days(now.date(), -1).isoformat()
     latest_close = {"expected_us_date": expected_us_date, "filled": {}, "unfilled": {}, "stale": {}}
     if config is None:
         config = json.loads((ROOT / "config/funds.json").read_text(encoding="utf-8"))
@@ -209,10 +228,9 @@ def build(out, source=None, now=None, run_kind="manual", config=None, registrati
     def fx_quotes(ticker):
         if ticker and ticker not in fx_market:
             try:
-                values = source.fx(ticker)[["open", "close"]].dropna().sort_index()
-                values = values.loc[~values.index.duplicated(keep="last") & values.gt(0).all(axis=1)]
+                values = valid_fx(source.fx(ticker))
                 fx_market[ticker] = pd.concat(
-                    {key: remove_fx_outliers(values[key]) for key in values.columns}, axis=1, sort=True,
+                    {key: remove_fx_outliers(values[key].dropna()) for key in values.columns}, axis=1, sort=True,
                 )
             except Exception:
                 fx_market[ticker] = empty_fx
@@ -239,6 +257,7 @@ def build(out, source=None, now=None, run_kind="manual", config=None, registrati
         if price.empty:
             raise ValueError(f"利用できる価格系列がありません: {fund_id}")
         has_nav = nav_start is not None
+        series_kind = "nav" if has_nav else "proxy"
         if not has_nav:
             # 代理系列だけの銘柄は、極端に古い指数の履歴(例: 1928 年からの S&P 500)を使わない。
             price = price.loc[price.index >= pd.Timestamp(now.date()) - pd.DateOffset(years=PROXY_ONLY_YEARS)]
@@ -290,17 +309,25 @@ def build(out, source=None, now=None, run_kind="manual", config=None, registrati
                 status["warnings"].append(warning)
 
         nav_quote = quote(nav["nav"])
-        index_quote = quote(index)
+        index_quote = quote(index, "NYSE")
         if index_quote is not None and index_quote["date"] < expected_us_date:
             index_date = index_quote["date"]
             status["warnings"].append(
                 f"指数の直近の終値({expected_us_date})を取得できませんでした。{index_date} までの値で計算しています。"
             )
             latest_close["stale"][index_ticker] = index_date
-        fx_quote = quote(fx["close"].dropna())
+        fx_quote = quote(fx["close"].dropna(), "FX")
+        for label, values, expected in (
+            ("為替", fx, expected_us_date), ("VIX", vix, expected_us_date), ("基準価額", nav, expected_nav_date),
+        ):
+            last = _last_date(values)
+            if last is not None and last < expected:
+                status["warnings"].append(
+                    f"{label}の直近の値({expected})を取得できなかったため、{last} までの値で計算しています。"
+                )
         latest.append({
             **{key: fund[key] for key in ("id", "name", "short_name")},
-            "series_kind": "nav" if has_nav else "proxy", "nav": nav_quote,
+            "series_kind": series_kind, "nav": nav_quote,
             "nowcast": nowcast(nav, proxy_jp, index),
             "proxy": {
                 "index_ticker": index_ticker, "index_label": proxy_cfg.get("index_label"),
@@ -323,6 +350,7 @@ def build(out, source=None, now=None, run_kind="manual", config=None, registrati
         # 画面に要るのは主系列の期間だけ。指数の長い履歴まで載せるとスマホで重くなる。
         chart = chart.loc[nav_start:price.index[-1]] if has_nav else chart.loc[price.index[0]:]
         files[f"series/{fund_id}.json"] = {
+            "generated_at": stamp, "series_kind": series_kind,
             "dates": chart.index.strftime("%Y-%m-%d").tolist(), **chart.to_dict(orient="list"),
         }
         input_dates = {"nav": _last_date(nav), "index": _last_date(index), "fx": _last_date(fx), "vix": _last_date(vix),
@@ -361,7 +389,8 @@ def build(out, source=None, now=None, run_kind="manual", config=None, registrati
             price, decision_scores, probabilities, fund=fund, confirmed_scores=scores, nav_start=nav_start,
             registration=registration, today=now.date(), registered_signals=signals, unavailable=unavailable,
         )
-        files[f"ml/{fund_id}.json"] = metrics
+        files[f"backtest/{fund_id}.json"]["generated_at"] = stamp
+        files[f"ml/{fund_id}.json"] = {"generated_at": stamp, **metrics}
         registered = {}
         for name, (entry, extra_fields, row) in variants.items():
             evidence = files[f"backtest/{fund_id}.json"]["evidence"]["strategies"][name]

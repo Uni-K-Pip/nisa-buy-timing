@@ -136,7 +136,7 @@ test("区分の説明を過去との比較で示し、区分がなければ算�
 
 test("検証の各状態を表示名・説明・色に対応させ、未知の状態には表示を付けない", () => {
   assert.deepEqual(evidenceStatus("unconfirmed"), { label: "有効性未確認", tone: "neutral",
-    description: "過去データでは、偶然と区別できる差を確認できていません。" });
+    description: "過去データでは、有効とする基準を満たす差を確認できていません。" });
   assert.deepEqual(evidenceStatus("unfavorable"), { label: "過去は不利", tone: "warning",
     description: "過去データでは、平均で高く買う結果でした（95% 区間がゼロより上）。" });
   assert.deepEqual(evidenceStatus("candidate"), { label: "候補", tone: "candidate",

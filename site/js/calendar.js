@@ -10,8 +10,12 @@ function dayString(stamp) {
   return new Date(stamp).toISOString().slice(0, 10);
 }
 
+export function jstStamp(time) {
+  return Number.isFinite(time) ? new Date(time + 9 * 60 * 60 * 1000).toISOString().slice(0, 19) : null;
+}
+
 export function jstToday(now = new Date()) {
-  return dayString(now.getTime() + 9 * 60 * 60 * 1000);
+  return jstStamp(now.getTime()).slice(0, 10);
 }
 
 export function calendarDays(calendar) {
@@ -73,7 +77,7 @@ export function lastOrderDay(year, settleDays, calendar, closed = []) {
 export function orderSchedule(settlement, calendar, now = new Date()) {
   const { order_cutoff_jst, order_closed_calendars, trade_lag_bd, settle_bd_from_order } = settlement;
   const today = jstToday(now);
-  const jstTime = new Date(now.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(11, 16);
+  const jstTime = jstStamp(now.getTime()).slice(11, 16);
   let day = jstTime >= order_cutoff_jst ? addDays(today, 1) : today;
   const orders = [];
   while (orders.length < 5) {

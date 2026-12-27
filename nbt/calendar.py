@@ -20,6 +20,13 @@ def is_business_day(day, market="JP"):
     return day.weekday() < 5 and day not in holidays_for(day.year)[market]
 
 
+def previous_weekday(day):
+    day -= DAY
+    while day.weekday() >= 5:
+        day -= DAY
+    return day
+
+
 def is_order_day(day, closed_calendars=()):
     return is_business_day(day) and all(
         is_business_day(day, market) for market in closed_calendars

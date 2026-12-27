@@ -29,6 +29,9 @@ export function checkPlan(plan, { fund, today, calendar, calendarYears }) {
   const deadline = planOrderDeadline(plan, params, known(String(plan.year)) ? calendar : null);
   const active = plan.installments.filter(row => row.status !== "cancelled");
   const total = active.reduce((amount, row) => amount + (row.amount ?? 0), 0);
+  if (!calendar) {
+    add("warning", "休業日の一覧を取得できないため、注文できる日と年内の枠を確認できません。");
+  }
   if (Number.isFinite(plan.budget) && total > plan.budget) {
     add("error", "取消を除いた合計金額が予算を超えています。");
   }
@@ -65,7 +68,7 @@ export function checkPlan(plan, { fund, today, calendar, calendarYears }) {
       if (!known(settle)) settle = null;
       if (!row.order_date && deadline && order > deadline && order.startsWith(String(plan.year))) settle = null;
     }
-    if (settle && settle >= today && settle.startsWith(String(plan.year) + "-")) unsettled += row.amount ?? 0;
+    if (settle && settle > today && settle.startsWith(String(plan.year) + "-")) unsettled += row.amount ?? 0;
   }
   if (Number.isFinite(plan.nisa_used_this_year) && plan.nisa_used_this_year + unsettled > GROWTH_LIMIT) {
     add("error", "成長投資枠の年間上限を超えます");

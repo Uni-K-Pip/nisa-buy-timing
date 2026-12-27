@@ -1,6 +1,6 @@
 import { addDays, parseDay } from "./calendar.js";
-import { cachedJSON, isPurchased, card, el, number, paragraph, responsiveFigure,
-  segmented, selectedFund, svg, zoneLegend } from "./ui.js";
+import { isPurchased, card, el, number, paragraph, relatedJSON, responsiveFigure,
+  segmented, selectedFund, svg, updateWarning, zoneLegend } from "./ui.js";
 import { clampPercent, displayScore, shortDay, timeTicks, valueAxis, ZONES, zoneOf } from "./visual.js";
 
 const spans = [[1, "1年"], [3, "3年"], [0, "全期間"]];
@@ -152,7 +152,7 @@ function chartDrawing(rows, ticks, purchases, rangeLabel, output, width, latest)
   return chart;
 }
 
-function priceChart(series, years, plans, kind, signal) {
+function priceChart(series, years, plans, signal) {
   const dates = series.dates ?? [];
   const final = dates.at(-1);
   const cutoff = years && parseDay(final) !== null ? parseDay(addDays(final, -Math.round(365.25 * years))) : -Infinity;
@@ -171,7 +171,8 @@ function priceChart(series, years, plans, kind, signal) {
     zoneLegend(),
     el("p", { class: "chart-key secondary" }, el("span", { class: "dash-key", "aria-hidden": "true" }),
       "破線 = この端末の購入記録"),
-    paragraph(kind === "nav" ? "価格線は分配金再投資後の基準価額。" : "価格線は円換算の代理系列。", "secondary"));
+    paragraph(series.series_kind === "nav" ? "価格線は分配金再投資後の基準価額。" :
+      series.series_kind === "proxy" ? "価格線は円換算の代理系列。" : "価格線の種類は不明です。", "secondary"));
 }
 
 export function renderChart(context) {
@@ -180,11 +181,14 @@ export function renderChart(context) {
   const { years } = context.selection;
   const signal = context.renderSignal;
   const chart = el("div", {}, paragraph("系列を読み込んでいます。"));
-  cachedJSON(context, "./data/series/" + encodeURIComponent(fund.id) + ".json").then(series => {
+  relatedJSON(context, "./data/series/" + encodeURIComponent(fund.id) + ".json").then(([series]) => {
     if (signal?.aborted) return;
-    chart.replaceChildren(priceChart(series, years, context.state.plans.filter(plan => plan.fund_id === fund.id),
-      fund.series_kind, signal));
-  }).catch(() => chart.replaceChildren(paragraph("系列を取得できませんでした。", "notice warning")));
+    const warning = updateWarning(context, series, "この図");
+    const plans = context.state.plans.filter(plan => plan.fund_id === fund.id);
+    chart.replaceChildren(...[warning, priceChart(series, years, plans, signal)].filter(Boolean));
+  }).catch(() => {
+    if (!signal?.aborted) chart.replaceChildren(paragraph("系列を取得できませんでした。", "notice warning"));
+  });
   return [card(
     segmented("銘柄", context.funds.map(item => [item.id, item.short_name ?? item.name]), fund.id,
       id => { context.selection.chart = id; context.render(); }),

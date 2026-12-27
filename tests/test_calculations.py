@@ -80,9 +80,9 @@ def test_fx_download_cleans_and_sorts_both_columns(monkeypatch, multi_index):
     import yfinance as yf
 
     ticker = "USDJPY=X"
-    days = pd.to_datetime(["2026-11-19", "2026-11-18", "2026-11-17", "2026-11-16", "2026-11-13"])
-    prices = pd.DataFrame({"Open": [114.0, 113.0, 0.0, 111.0, 110.0],
-                           "Close": [114.5, np.nan, 112.5, -1.0, 110.5]}, index=days)
+    days = pd.to_datetime(["2026-11-19", "2026-11-18", "2026-11-17", "2026-11-16", "2026-11-13", "2026-11-12"])
+    prices = pd.DataFrame({"Open": [114.0, 113.0, 0.0, 111.0, 110.0, np.nan],
+                           "Close": [114.5, np.nan, 112.5, -1.0, 110.5, 0.0]}, index=days)
     if multi_index:
         prices.columns = pd.MultiIndex.from_product([prices.columns, [ticker]])
     pauses = []
@@ -98,9 +98,22 @@ def test_fx_download_cleans_and_sorts_both_columns(monkeypatch, multi_index):
 
     monkeypatch.setattr(yf, "download", download)
     monkeypatch.setattr("nbt.fetch.sleep", pauses.append)
-    expected = pd.DataFrame({"open": [110.0, 114.0], "close": [110.5, 114.5]}, index=days[[4, 0]])
+    expected = pd.DataFrame({"open": [110.0, 111.0, np.nan, 113.0, 114.0],
+                             "close": [110.5, np.nan, 112.5, np.nan, 114.5]}, index=days[[4, 3, 2, 1, 0]])
     pd.testing.assert_frame_equal(DataSource().fx(ticker), expected)
     assert pauses == [1]
+
+
+@pytest.mark.parametrize("field", ["Open", "Close"])
+def test_fx_keeps_available_column(monkeypatch, field):
+    import yfinance as yf
+
+    prices = pd.DataFrame({field: [120.0]}, index=pd.to_datetime(["2026-11-25"]))
+    monkeypatch.setattr(yf, "download", lambda *args, **kwargs: prices)
+    monkeypatch.setattr("nbt.fetch.sleep", lambda _: None)
+    result = DataSource().fx("USDJPY=X")
+    assert result[field.lower()].tolist() == [120.0]
+    assert result.drop(columns=field.lower()).isna().all().all()
 
 
 def test_morning_fx_uses_open_and_only_uses_close_after_last_day():
@@ -108,6 +121,20 @@ def test_morning_fx_uses_open_and_only_uses_close_after_last_day():
     fx = pd.DataFrame({"open": [120.0, 130.0], "close": [128.0, 140.0]}, index=days[[1, 3]])
     np.testing.assert_array_equal(morning_fx(fx, days), [np.nan, 120, 120, 130, 140, 140])
     assert morning_fx(fx.iloc[:0], days).empty
+
+
+@pytest.mark.parametrize(("opening", "closing", "expected"), [
+    ([120, 121], [120.5, np.nan], [120, 121, 121]),
+    ([120, 121], [np.nan, np.nan], [120, 121, 121]),
+    ([120, 121], [120.5, 0], [120, 121, 121]),
+    ([120, -1], [120.5, 121.5], [120, 120, 121.5]),
+    ([120, np.nan], [120.5, 121.5], [120, 120, 121.5]),
+    ([np.nan, np.nan], [120.5, 121.5], [np.nan, np.nan, 121.5]),
+])
+def test_morning_fx_with_one_sided_quotes(opening, closing, expected):
+    days = pd.bdate_range("2026-11-16", periods=3)
+    fx = pd.DataFrame({"open": opening, "close": closing}, index=days[:2])
+    np.testing.assert_array_equal(morning_fx(fx, days), expected)
 
 
 def test_proxy_alignment_and_nowcast():

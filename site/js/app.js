@@ -2,7 +2,7 @@ import { calendarDays, jstToday } from "./calendar.js";
 import { renderChart, renderToday, renderVerify } from "./dashboard.js";
 import { renderPlans } from "./plan-view.js";
 import { renderSettings } from "./settings.js";
-import { loadState, saveState } from "./storage.js";
+import { loadState, saveState, storageMessage } from "./storage.js";
 import { getJSON, heading } from "./ui.js";
 
 const view = document.querySelector("#view");
@@ -18,36 +18,103 @@ function showDisclaimer() {
   if (!disclaimer.open) disclaimer.showModal();
 }
 
-function storageStatus(available) {
-  warning.hidden = available;
-  warning.textContent = available ? "" : "端末の保存領域を使えません。変更を保持するには、設定から書き出してください。";
+function storageStatus() {
+  warning.textContent = storageMessage(saved.available);
+  warning.hidden = !warning.textContent;
 }
 
 function load(path) {
   return getJSON(path).catch(() => null);
 }
 
+function loadData() {
+  return Promise.all([load("./data/latest.json"), load("./data/calendar.json"), load("./data/push.json")]);
+}
+
 const serviceWorker = navigator.serviceWorker?.register("./sw.js").catch(() => null) ?? Promise.resolve(null);
-const [latest, calendar, push, appConfig] = await Promise.all([
-  load("./data/latest.json"), load("./data/calendar.json"), load("./data/push.json"), load("./app-config.json"),
-]);
+const initial = Promise.all([loadData(), load("./app-config.json")]);
+navigator.serviceWorker?.addEventListener("message", async event => {
+  if (event.data?.type !== "refresh") return;
+  await initial;
+  refresh();
+});
+const [[latest, calendar, push], appConfig] = await initial;
 const saved = loadState(latest?.default_watch);
 const context = {
   latest, funds: latest?.funds ?? [], calendar: calendar ? calendarDays(calendar) : null,
   calendarYears: calendar?.years, push, appConfig, serviceWorker, state: saved.state, today: jstToday(),
-  selection: { years: 1, verifyPeriod: "all" }, render, showDisclaimer, showTab,
+  selection: { years: 1, verifyPeriod: "all" }, render, showDisclaimer, showTab, refresh,
+  dataCache: new Map(), retried: new Set(),
   persist() {
-    storageStatus(saveState(this.state));
+    saved.available = saveState(this.state);
+    storageStatus();
   },
   replaceState(state, alreadyCleared) {
     this.state = state;
     this.selection = { years: 1, verifyPeriod: "all" };
     if (alreadyCleared === undefined) this.persist();
-    else storageStatus(alreadyCleared);
+    else saved.available = alreadyCleared;
   },
 };
 
+let request = 0;
+let applied = 0;
+let lastVisible = -Infinity;
+
+function redraw() {
+  context.today = jstToday();
+  // 計画の編集中と設定の画面は、入力途中の文字やコピー用の欄を消さないよう、次に描くときに反映する。
+  if (tab === "settings" || tab === "plan" && context.selection.draft) return;
+  render();
+}
+
+async function refresh(retry) {
+  const sequence = ++request;
+  const [next, holidays, notifications] = await loadData();
+  const stamp = Date.parse(next?.generated_at);
+  const previous = Date.parse(context.latest?.generated_at);
+  const newer = Number.isFinite(stamp) && (!Number.isFinite(previous) || stamp > previous);
+  if (sequence < applied && !newer) return;
+  applied = Math.max(applied, sequence);
+  if (Number.isFinite(stamp) && (newer || stamp === previous) && Array.isArray(next.funds)) {
+    if (next.generated_at !== context.latest?.generated_at) {
+      context.latest = next;
+      context.funds = next.funds;
+      // 通信できなければ一つ前の図を更新日時の注意付きで表示する。
+      context.previousCache = context.dataCache;
+      context.dataCache = new Map();
+      context.retried.clear();
+    }
+    if (holidays) {
+      context.calendar = calendarDays(holidays);
+      context.calendarYears = holidays.years;
+    }
+    if (notifications) context.push = notifications;
+  }
+  if (retry) {
+    // 描き直しても同じ不一致で再試行を繰り返さない。
+    for (const [path, result] of retry) {
+      context.retried.add(path);
+      context.dataCache.set(path, result);
+    }
+  } else {
+    // 通知や画面復帰では、不一致が続くものだけ再取得を許す。
+    context.retried.clear();
+  }
+  redraw();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  const now = Date.now();
+  if (now - lastVisible >= 5 * 60_000) {
+    lastVisible = now;
+    refresh();
+  } else if (tab === "today" || context.today !== jstToday()) redraw();
+});
+
 function render() {
+  storageStatus();
   const active = view.contains(document.activeElement) ? document.activeElement : null;
   const segment = active?.dataset.segment;
   const group = active?.parentElement?.getAttribute("aria-label");
@@ -86,6 +153,5 @@ document.querySelector("#agree").addEventListener("click", () => {
   disclaimer.close();
 });
 
-storageStatus(saved.available);
 render();
 if (!context.state.agreed) showDisclaimer();
