@@ -26,7 +26,7 @@ NISA の成長投資枠で投資信託を買うときの「買い時」を、過
 config/funds.json          対象投信の定義(公開してよい一般情報だけ)
 config/validation.json     検証の手順と、買い方・モデルの版の登録(4.7)
 nbt/                       Python パッケージ(データ取得、計算、ビルド、通知)
-  calendar.py  fetch.py  series.py  indicators.py  macro.py  score.py  ml.py
+  schedule.py  calendar.py  fetch.py  series.py  indicators.py  macro.py  score.py  ml.py
   backtest.py  stats.py  validation.py  ledger.py  explore.py  settlement.py
   build.py  notify.py
 docs/experiments/          探索の結果の記録(日付つき。4.10)
@@ -442,12 +442,15 @@ Model B(`ml-macro` v1。4.5、4.8)も 2026-11-25 に登録した。登録の前�
 ## 7. ワークフロー
 
 - `ci.yml`: すべての push と PR。Python 3.13 で `pip install -r requirements.txt`、`pytest -q`、Node で `node --test "tests/js/*.test.mjs"`、`python scripts/privacy_check.py`。
-- `pages.yml`: `main` への push、`workflow_dispatch`、schedule の 2 本(`30 22 * * 0-4` = 平日 7:30 JST の朝、`30 12 * * 1-5` = 平日 21:30 JST の夜)。権限は `contents: read`、`pages: write`、`id-token: write`。同時実行は 1 つ。手順: checkout → setup-python(pip のキャッシュ)→ install → build → upload-pages-artifact(`site`)→ 10 秒待つ → deploy-pages → 朝の実行だけ notify(`continue-on-error: true`。Secret がなければ何もしない)。build には `VAPID_PUBLIC_KEY` を `vars` から渡す。
+- `pages.yml`: `main` への push、`workflow_dispatch`、schedule(`17 0 * * *` 〜 `17 23 * * *` の 24 行 = 毎時 17 分)。権限は `contents: read`、`pages: write`、`id-token: write`。同時実行は 1 つ。手順: `gate`(下の「更新の番」)→ checkout → setup-python(pip のキャッシュ)→ install → build → upload-pages-artifact(`site`)→ 10 秒待つ → deploy-pages → 朝の実行だけ notify(`continue-on-error: true`。Secret がなければ何もしない)。build には `VAPID_PUBLIC_KEY` を `vars` から渡す。
+  - 更新の番(`nbt/schedule.py`): 定時実行は、GitHub の都合で遅れたり抜けたりする(公式の文書にも、混む時間は遅れ、抜けることもあるとある。2026-12 の実績は 3〜22 時間の遅れ)。毎時に起こし、更新するかは**実際に動いた時刻**で決める。予定は 1 時間ごとに行を分ける。`17 * * * *` の 1 行にすると、遅れているリポジトリでは待っている回がまとめられ、1 日 3 回ほどしか動かない(2026-12 に、ほかの公開リポジトリの実行の記録で確認)。朝の番 = 平日 7:00〜21:29 JST、夜の番 = 平日 21:30〜翌 6:59 JST。それぞれ最初に動いた 1 回だけが更新し、残りはジョブ `gate` だけで終わる。朝の番は 7:00 より前に始めない(米国の通常取引は冬時間で 6:00 JST に終わる)。push と手動の実行は番を使わず、いつでも更新する。
+  - 済んだ印は、配備のあとに残す成果物 `published-<朝か夜>-<日付>`(2 日で消える)。`gate` は `actions: read` だけでこれを調べる。調べられないときは更新する(更新を抜かさない側に倒す)。同時実行の待ちは `queue: max` にし、待っている push の実行を、あとから来た定時の実行が取り消さないようにする。
   - 成果物の名前は `github-pages-<実行の回数>`(`github.run_attempt`)にし、deploy-pages にも同じ名前を渡す。同じ実行をやり直すと成果物がもう 1 つできるので、名前が同じだと deploy-pages が「複数ある」と止まる。回数を付ければ、失敗した実行をそのままやり直せる。
   - 配備の前に 10 秒待つのは、アップロードの直後に成果物がまだ一覧に出ておらず、deploy-pages が「見つからない」と止まることがあるため。
   - 台帳(4.9): ジョブを 2 つに分ける。`publish`(ビルド、配備、通知)の権限は従来どおりで、リポジトリへは書けない。build の前に、ブランチ `forward-log` を作業フォルダの外へ取り出し(ブランチがなければ空のフォルダ)、build に `--ledger` で渡す。build のあと、台帳のファイル(`*.jsonl`)を成果物 `forward-log-<実行の回数>` として渡す。取り出しと受け渡しの手順は `continue-on-error: true`(失敗しても配備と通知は変えない)。取り出しに失敗した実行では `--ledger` を渡さない。
   - `ledger`(`publish` のあと。`contents: write` を持つのはこのジョブだけ): 成果物を受け取り、`forward-log` を取り出し直して、受け取ったファイルを写し、commit して push する(ブランチがなければ作る)。すでにあるファイルの内容が、受け取ったファイルの先頭と 1 バイトでも違えば保存しない(足すだけ、を保存の段でも確かめる)。このジョブは checkout も pip もせず、依存パッケージのコードを動かさない(書き込みのトークンを、ビルドのコードと同じジョブに置かない)。`GITHUB_TOKEN` による push は、ほかのワークフローを起動しない。
   - `--explore` は Actions で使わない。
+- 朝の時刻を 7:30 と書いた節(3.3、4.2、4.6)は、朝の番の目安の時刻を指す。
 - 使う Actions: `actions/checkout@v5`、`actions/setup-python@v6`、`actions/setup-node@v5`、`actions/configure-pages@v5`、`actions/upload-pages-artifact@v4`、`actions/deploy-pages@v4`、`actions/upload-artifact@v7`、`actions/download-artifact@v8`。
 
 ## 8. テスト(ネットワークを使わない)
@@ -458,6 +461,7 @@ Model B(`ml-macro` v1。4.5、4.8)も 2026-11-25 に登録した。登録の前�
 - 台帳: 書く条件(国内営業日、締切前)、行の内容、同じ日付に二重に書かないこと、`missing` のあとに `ok` を足せること、既存の行が 1 バイトも変わらないこと、ML の `signal` があとで再計算したウォークフォワードの確率と一致すること、照合の値、`--ledger` がなければ何も書かないこと、読み書きに失敗しても既存の出力が変わらないこと。
 - 探索: 各予測対象の定義(既知の値)、学習行が答えの確定した行だけであること(対象ごとの h)、A と B が同じ行・同じ学習時点になること、基準が学習行だけから出ること、買う条件の向きと等号、最終日の扱い、どの買い方も同じ期間の集合になること、対にした差の区間が同じ入力で同じ値になること、無関係な特徴量を足した B の差の区間がゼロをまたぐこと、先を知っている特徴量を足した B の差が正になること、正例数と負例数、試した数、再現に要る情報に絶対パスが入らないこと、探索が `--out` の下と台帳に何も書かないこと。
 - 直近の終値の欠け(3.3): 終値がある取得では何も変えないこと、補完の成功(値と記録)、日付の不一致、通常取引の途中、時間外取引の値を使わないこと、値がない場合と高値・安値の範囲外、休場日と土日、最後の行より前の欠けを補わないこと、夏時間と冬時間。yfinance を差し替えた `DataSource.close` が、補った値と記録を返すこと、補えないときは最新の日付が 1 日古い系列を返すこと。期待する最新日(夏と冬、16:00 の前後、休場の翌朝、週明け)。指数が古いときの警告と `meta.json` の記録、休場の翌朝に警告が出ないこと、指数が古い銘柄があってもほかの銘柄の出力が変わらないこと。補った実行の台帳の行に `filled` が入ること、あとの実行で指数の値が変わっても台帳の行が 1 バイトも変わらないこと。
+- 更新の番: 実際の時刻と番の対応(月曜と土曜の早朝、7:00 と 21:30 の前後)、朝の番が 1 年を通して米国の取引の終了後に始まること、同じ番を 2 回更新しないこと、印を調べられないときは更新すること、すべての予定が同じだけ(0〜18 時間)遅れても平日の朝 9 時までに 1 回更新すること。
 - JS(`tests/js/*.test.mjs`、node:test): 計画の確認(6.2 の各項目)、年内受渡の計算(4.1 の確認用の値)、通知設定の JSON に金額が入らないこと、スコアの区分と境界・メーターの座標・日付と軸の表示、案内の設定を含むバックアップの互換性と形式の検査。
 
 ## 9. 確認コマンド
