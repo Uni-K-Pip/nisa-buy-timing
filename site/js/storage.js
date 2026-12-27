@@ -177,7 +177,7 @@ export function loadState(watch) {
     return { state: defaults(watch), available: false };
   }
   lastRaw = raw;
-  if (raw === null) return { state: defaults(watch), available: !stopped };
+  if (raw === null) return { state: defaults(watch), available: !stopped, first: true };
   let saved;
   try {
     saved = JSON.parse(raw);
@@ -198,6 +198,9 @@ export function saveState(state) {
       stopped = "別の画面で保存データが変わったため、上書きを停止しています。開き直すと、新しい保存データを読み込みます。";
       return false;
     }
+    // 控えだけが先に消えていても、読めない元のデータを控えなしで上書きしない。
+    const original = uncopiedOriginal();
+    if (original !== null && !keepOriginal(original)) return false;
     localStorage.setItem(KEY, raw);
     lastRaw = raw;
     return true;
@@ -214,6 +217,17 @@ export function removeOriginal(key) {
   } catch {
     return false;
   }
+}
+
+// 控えを消す前に、読めた内容を保存する。元のデータが残ったままだと、次の起動でまた控えができる。
+export function discardOriginal(key, state) {
+  const copy = readOriginal(key);
+  try {
+    if (copy !== null && copy === localStorage.getItem(KEY) && !saveState(state)) return false;
+  } catch {
+    return false;
+  }
+  return removeOriginal(key);
 }
 
 export function clearState() {

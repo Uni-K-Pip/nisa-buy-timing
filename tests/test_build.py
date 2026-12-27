@@ -448,6 +448,17 @@ def test_build_quote_session_gaps(tmp_path, previous, latest, changes):
         assert quote["previous_date"] == previous and quote["previous_value"] == 100
 
 
+def test_stale_fx_opening_is_not_hidden_by_a_newer_close(tmp_path):
+    config, registration, _ = _small_build()
+    source = FakeSource(market_end="2026-11-25")
+    fx = pd.DataFrame({"open": 120.0, "close": 121.0}, index=source.dates)
+    fx.iloc[-3:, 0] = np.nan
+    source.fx = lambda ticker: fx
+    build(tmp_path, source, datetime(2026, 11, 25, 7, tzinfo=JST), config=config, registration=registration)
+    fund = json.loads((tmp_path / "latest.json").read_bytes())["funds"][0]
+    assert any("為替" in text and "2026-11-20 まで" in text for text in fund["status"]["warnings"])
+
+
 @pytest.mark.parametrize("invalid", [np.nan, 0, -1])
 def test_build_keeps_fx_open_and_close_independently(tmp_path, invalid):
     config, registration, fund_id = _small_build()

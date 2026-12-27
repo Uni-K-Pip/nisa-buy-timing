@@ -161,12 +161,20 @@ export async function getJSON(path) {
   return response.json();
 }
 
+// 取り直した値が手元の値より古い更新分なら、手元の値を残す。
+function keepNewer(data, held) {
+  const stamp = Date.parse(held?.generated_at);
+  return Number.isFinite(stamp) && !(Date.parse(data?.generated_at) >= stamp) ? held : data;
+}
+
 // 期間や銘柄の切り替えのたびに同じ JSON を取り直さない。失敗は覚えず、次の描画で取り直す。
 export function cachedJSON(context, path) {
   const cache = (context.dataCache ??= new Map());
   if (!cache.has(path)) {
     const previous = context.previousCache?.get(path);
-    const request = previous ? getJSON(path).catch(() => previous) : getJSON(path);
+    const request = previous
+      ? getJSON(path).then(async data => keepNewer(data, await previous), () => previous)
+      : getJSON(path);
     request.catch(() => cache.delete(path));
     cache.set(path, request);
   }
@@ -186,7 +194,7 @@ export async function relatedJSON(context, ...paths) {
   const retry = new Map();
   paths.forEach((path, i) => {
     context.retried.add(path);
-    retry.set(path, getJSON(path).catch(() => data[i]));
+    retry.set(path, getJSON(path).then(item => keepNewer(item, data[i]), () => data[i]));
   });
   await context.refresh(retry);
   return Promise.all(retry.values());

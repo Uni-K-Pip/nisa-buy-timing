@@ -46,6 +46,15 @@ def morning_fx(fx, days):
     return opening.mask(days > fx.index[-1], latest)
 
 
+def morning_fx_date(fx, day):
+    """day の朝の為替に使う値の日付。"""
+    fx = valid_fx(fx)
+    if fx.empty or day > fx.index[-1]:
+        return None if fx.empty else fx.index[-1]
+    opening = fx["open"].dropna().loc[:day]
+    return opening.index[-1] if len(opening) else None
+
+
 def remove_fx_outliers(fx):
     change = np.log(fx).diff()
     following = change.shift(-1)

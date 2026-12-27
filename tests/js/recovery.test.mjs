@@ -60,6 +60,31 @@ test("控え失敗後の保存停止", async () => {
   assert.equal(state.plans.length, 2);
 });
 
+test("控えを先に消しても、読めない元のデータを控えなしで上書きしない", async () => {
+  const { discardOriginal, loadState, removeOriginal, saveState } =
+    await import("../../site/js/storage.js?discard");
+  globalThis.localStorage = storage(broken);
+  let { state } = loadState();
+  removeOriginal(originals()[0][0]);
+  assert.equal(saveState(state), true);
+  assert.equal(originals()[0][1], broken);
+
+  // 画面からの削除では、読めた内容を先に保存する。次の起動で控えが復活しない。
+  globalThis.localStorage = storage(broken);
+  ({ state } = loadState());
+  assert.equal(discardOriginal(originals()[0][0], state), true);
+  assert.equal(parseBackup(localStorage.getItem(key)).plans.length, 2);
+  loadState();
+  assert.equal(originals().length, 0);
+
+  // 保存できなければ、控えを残す。
+  globalThis.localStorage = storage(broken);
+  ({ state } = loadState());
+  localStorage.setItem = () => { throw new Error(); };
+  assert.equal(discardOriginal(originals()[0][0], state), false);
+  assert.equal(originals().length, 1);
+});
+
 test("保存を止めたあとに全削除すると、また保存できる", async () => {
   const { clearState, loadState, saveState } = await import("../../site/js/storage.js?reset");
   globalThis.localStorage = storage(broken);

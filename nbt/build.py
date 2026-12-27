@@ -13,7 +13,7 @@ from .calendar import add_business_days, export_calendar, latest_us_session, pre
 from .fetch import DataSource
 from .ledger import JST
 from .series import (
-    _domestic_range, domestic_dates, estimated_series, latest_estimate, nowcast, price_series,
+    _domestic_range, domestic_dates, estimated_series, latest_estimate, morning_fx_date, nowcast, price_series,
     remove_fx_outliers, truncate_score, valid_fx,
 )
 from .settlement import settlement_summary
@@ -317,10 +317,12 @@ def build(out, source=None, now=None, run_kind="manual", config=None, registrati
             )
             latest_close["stale"][index_ticker] = index_date
         fx_quote = quote(fx["close"].dropna(), "FX")
-        for label, values, expected in (
-            ("為替", fx, expected_us_date), ("VIX", vix, expected_us_date), ("基準価額", nav, expected_nav_date),
+        # 為替は、今日の朝の値に使った側の日付で見る(終値だけが新しくても、始値が古ければ古い)。
+        fx_used = morning_fx_date(fx, pd.Timestamp(now.date()))
+        for label, last, expected in (
+            ("為替", fx_used and fx_used.date().isoformat(), expected_us_date),
+            ("VIX", _last_date(vix), expected_us_date), ("基準価額", _last_date(nav), expected_nav_date),
         ):
-            last = _last_date(values)
             if last is not None and last < expected:
                 status["warnings"].append(
                     f"{label}の直近の値({expected})を取得できなかったため、{last} までの値で計算しています。"

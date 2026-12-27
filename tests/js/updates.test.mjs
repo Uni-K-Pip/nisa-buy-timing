@@ -247,3 +247,27 @@ test("時差のある系列の更新日時もJSTで示す", async () => {
   assert.match(view.textContent, /2026-12-21 07:00.*2026-12-22 07:00/);
   assert.doesNotMatch(view.textContent, /基準価額|代理系列/);
 });
+
+test("取り直した図が手元より古ければ、手元の図を残す", async () => {
+  const data = files();
+  const { tab, view, notify } = await start(data);
+  tab("chart");
+  await tick();
+  Object.assign(data, files("2026-12-23T07:00:00+09:00"));
+  data[series].generated_at = old;
+  notify();
+  await tick();
+  await tick();
+  assert.match(view.textContent, /2026-12-22 07:00.*2026-12-23 07:00/);
+  assert.doesNotMatch(view.textContent, /2026-12-21/);
+});
+
+test("初回の起動で値を取れなくても、取れたら既定の銘柄を出す", async () => {
+  const data = {};
+  const { view, notify } = await start(data);
+  assert.doesNotMatch(view.textContent, /試験用/);
+  Object.assign(data, files());
+  notify();
+  await tick();
+  assert.match(view.textContent, /試験用/);
+});

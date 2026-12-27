@@ -1,5 +1,5 @@
 import { copyPayload, payloadHash, publicKeyBytes } from "./push.js";
-import { clearState, defaults, originalKeys, parseBackup, readOriginal, removeOriginal, uncopiedOriginal } from "./storage.js";
+import { clearState, defaults, discardOriginal, originalKeys, parseBackup, readOriginal, uncopiedOriginal } from "./storage.js";
 import { button, card, checkboxRow, chip, el, field, icon, input, paragraph } from "./ui.js";
 
 function download(raw, name) {
@@ -254,7 +254,7 @@ export function renderSettings(context) {
       }),
       button(label + " だけを削除", () => {
         if (!confirm(label + " だけを削除しますか？ 現在の設定と購入計画は残ります。")) return;
-        if (!removeOriginal(key)) {
+        if (!discardOriginal(key, context.state)) {
           feedback.textContent = "控えを削除できませんでした。";
           return;
         }

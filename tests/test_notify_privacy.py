@@ -73,6 +73,7 @@ def test_crossing_and_date_rules(sample):
     (82.299, 82.3, 82.3, "スコア 82.3"),
     (82.299, 82.319, 82.31, "スコア 82.31"),
     (82.299, 82.309, 82.31, None),
+    (82.299, 82.319, 82.315, "スコア 82.319"),
 ])
 def test_score_crosses_at_full_precision_and_truncates_body(sample, previous, current, limit, body):
     latest, _ = sample

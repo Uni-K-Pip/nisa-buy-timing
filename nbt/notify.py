@@ -56,6 +56,11 @@ def probability_text(probability, limit):
     return displayed
 
 
+def score_text(score, limit):
+    displayed = truncate_score(score)
+    return f"{displayed if displayed >= limit else score:.10g}"
+
+
 def notifications(rules, latest, today):
     funds = {fund["id"]: fund for fund in latest["funds"]}
     messages = []
@@ -79,9 +84,9 @@ def notifications(rules, latest, today):
             ):
                 reason = next((item for item in score.get("elements", []) if item["key"] == "dd252"), None)
                 detail = f"{reason['description']}。" if reason else ""
-                value = truncate_score(score["value"])
+                value = score_text(score["value"], limit)
                 add(fund, "買い時シグナル",
-                    f"スコア {value:g}（{score['category_name']}）。{detail}判断と注文はご自身で。")
+                    f"スコア {value}（{score['category_name']}）。{detail}判断と注文はご自身で。")
         ml = rules.get("ml", {})
         if ml.get("enabled"):
             count += 1

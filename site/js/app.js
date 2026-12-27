@@ -77,6 +77,11 @@ async function refresh(retry) {
   if (sequence < applied && !newer) return;
   applied = Math.max(applied, sequence);
   if (Number.isFinite(stamp) && (newer || stamp === previous) && Array.isArray(next.funds)) {
+    if (!context.latest && saved.first && !context.state.watch.length && next.default_watch?.length) {
+      // 初回の起動で値を取れなかったときは、最初に取れた値で既定の銘柄を出す。
+      context.state.watch = [...next.default_watch];
+      if (context.state.agreed) context.persist();
+    }
     if (next.generated_at !== context.latest?.generated_at) {
       context.latest = next;
       context.funds = next.funds;
