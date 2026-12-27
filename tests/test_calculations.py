@@ -129,7 +129,7 @@ def test_morning_fx_uses_open_and_only_uses_close_after_last_day():
     ([120, 121], [120.5, 0], [120, 121, 121]),
     ([120, -1], [120.5, 121.5], [120, 120, 121.5]),
     ([120, np.nan], [120.5, 121.5], [120, 120, 121.5]),
-    ([np.nan, np.nan], [120.5, 121.5], [np.nan, np.nan, 121.5]),
+    ([np.nan, np.nan], [120.5, 121.5], []),  # 履歴を作れないので、為替なしとして扱う
 ])
 def test_morning_fx_with_one_sided_quotes(opening, closing, expected):
     days = pd.bdate_range("2026-11-16", periods=3)

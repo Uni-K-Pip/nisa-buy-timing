@@ -171,9 +171,14 @@ function keepNewer(data, held) {
 export function cachedJSON(context, path) {
   const cache = (context.dataCache ??= new Map());
   if (!cache.has(path)) {
-    const previous = context.previousCache?.get(path);
+    // 前の取得に失敗していれば、控えはない物とする。
+    const previous = context.previousCache?.get(path)?.catch(() => null);
     const request = previous
-      ? getJSON(path).then(async data => keepNewer(data, await previous), () => previous)
+      ? getJSON(path).then(async data => keepNewer(data, await previous), async error => {
+        const held = await previous;
+        if (held) return held;
+        throw error;
+      })
       : getJSON(path);
     request.catch(() => cache.delete(path));
     cache.set(path, request);

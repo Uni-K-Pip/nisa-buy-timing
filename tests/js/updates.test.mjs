@@ -269,6 +269,23 @@ test("取り直した図が手元より古ければ、手元の図を残す", as
   assert.doesNotMatch(view.textContent, /2026-12-21/);
 });
 
+test("更新の途中で取得に失敗した図も、次に取れれば出す", async () => {
+  const data = files(old);
+  let fail;
+  const { tab, view, notify } = await start(path => path === series && !fail
+    ? new Promise((_, reject) => { fail = reject; }) : data[path]);
+  tab("chart");
+  Object.assign(data, files());
+  tab("today");
+  notify();
+  await tick();
+  fail(new Error());
+  await tick();
+  tab("chart");
+  await tick();
+  assert.match(view.textContent, /スコア 69/);
+});
+
 test("初回の起動で値を取れなくても、取れたら既定の銘柄を出す", async () => {
   const data = {};
   const { view, notify } = await start(data);

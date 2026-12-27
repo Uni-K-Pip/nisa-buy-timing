@@ -37,7 +37,7 @@ def valid_fx(frame):
 
 def morning_fx(fx, days):
     fx = valid_fx(fx)
-    if fx.empty:
+    if fx["open"].isna().all():
         return pd.Series(dtype=float, index=days[:0])
     opening = fx["open"].dropna().reindex(days, method="ffill")
     # 日足のある日は朝の始値だけを使う。翌日以降は新しい日の値を優先する。
