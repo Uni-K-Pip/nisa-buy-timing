@@ -49,6 +49,7 @@ jobs:
     outputs:
       kind: ${{ steps.slot.outputs.kind }}
       marker: ${{ steps.slot.outputs.marker }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v5
       - id: slot
@@ -58,12 +59,19 @@ jobs:
 
   publish:
     needs: gate
-    if: ${{ needs.gate.outputs.kind != '' }}
+    # 失敗したジョブだけをやり直すと gate は前の答えのままなので、定時の回では更新しない
+    # (次の毎時の回に任せる)。すぐ更新するには、全部のジョブをやり直すか、手動で実行する。
+    if: >-
+      ${{ needs.gate.outputs.kind != '' &&
+      (needs.gate.outputs.marker == '' || needs.gate.outputs.attempt == github.run_attempt) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pages: write
       id-token: write
+    outputs:
+      # ledger だけをやり直したときも、前に作った記録を受け取れるように名前を渡す。
+      rows: forward-log-${{ github.run_attempt }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -136,6 +144,7 @@ jobs:
         with:
           name: ${{ needs.gate.outputs.marker }}
           path: ${{ runner.temp }}/published.txt
+          if-no-files-found: error
           retention-days: 2
           overwrite: true
       # 印を残せなかったときは送らない(次の回も朝の番になり、そこで送る)。
@@ -161,7 +170,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          name: forward-log-${{ github.run_attempt }}
+          name: ${{ needs.publish.outputs.rows }}
           path: rows
       - name: Append to the forward-log branch
         if: steps.rows.outcome == 'success'

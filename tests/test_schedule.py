@@ -93,6 +93,16 @@ def test_notifies_only_after_the_marker_is_saved():
     assert WORKFLOW.index("id: marker") < WORKFLOW.index("python -m nbt.notify --send")
 
 
+def test_rerunning_only_failed_jobs_does_not_reuse_an_old_slot():
+    assert "attempt: ${{ github.run_attempt }}" in WORKFLOW
+    assert "(needs.gate.outputs.marker == '' || needs.gate.outputs.attempt == github.run_attempt)" in WORKFLOW
+    # 印のファイルがなければ、印を残せなかったとみなす。
+    marker = WORKFLOW[WORKFLOW.index("id: marker"):WORKFLOW.index("python -m nbt.notify --send")]
+    assert "if-no-files-found: error" in marker
+    # ledger だけをやり直したときも、publish が作った記録の名前を使う。
+    assert "name: ${{ needs.publish.outputs.rows }}" in WORKFLOW
+
+
 def test_main_writes_the_outputs(tmp_path, monkeypatch, capsys):
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
