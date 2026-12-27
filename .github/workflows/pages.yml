@@ -130,6 +130,7 @@ jobs:
         env:
           MARKER: ${{ needs.gate.outputs.marker }}
       - uses: actions/upload-artifact@v7
+        id: marker
         if: needs.gate.outputs.marker != ''
         continue-on-error: true
         with:
@@ -137,8 +138,9 @@ jobs:
           path: ${{ runner.temp }}/published.txt
           retention-days: 2
           overwrite: true
+      # 印を残せなかったときは送らない(次の回も朝の番になり、そこで送る)。
       - run: python -m nbt.notify --send
-        if: needs.gate.outputs.kind == 'morning'
+        if: needs.gate.outputs.kind == 'morning' && steps.marker.outcome == 'success'
         continue-on-error: true
         env:
           PUSH_CONFIG: ${{ secrets.PUSH_CONFIG }}

@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta, timezone
+import json
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -46,23 +47,50 @@ def test_each_slot_is_published_once():
     assert schedule.decide("workflow_dispatch", now, lambda name: True) == ("manual", "")
 
 
-@pytest.mark.parametrize(("output", "expected"), [
-    ('{"artifacts": [{"name": "wanted", "expired": false}]}', True),
-    ('{"artifacts": [{"name": "wanted", "expired": true}]}', False),
-    ('{"artifacts": []}', False),
-    ("not json", False),
+def artifact(**changes):
+    run = {"head_branch": "main", "head_repository_id": 1, "repository_id": 1}
+    return {"name": "wanted", "expired": False, "workflow_run": run} | changes
+
+
+@pytest.mark.parametrize(("artifacts", "expected"), [
+    ([artifact()], True),
+    ([artifact(expired=True)], False),
+    ([artifact(name="other")], False),
+    ([], False),
+    # 外から来た変更の実行が作った成果物は数えない。
+    ([artifact(workflow_run={"head_branch": "main", "head_repository_id": 2, "repository_id": 1})], False),
+    ([artifact(workflow_run={"head_branch": "topic", "head_repository_id": 1, "repository_id": 1})], False),
 ])
-def test_published_reads_the_marker(monkeypatch, output, expected):
+def test_published_reads_the_marker(monkeypatch, artifacts, expected):
+    output = json.dumps({"artifacts": artifacts})
     monkeypatch.setattr(schedule.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=output))
     assert schedule.published("wanted", "owner/repo") is expected
 
 
-def test_published_continues_when_the_lookup_fails(monkeypatch):
-    def fail(*args, **kwargs):
-        raise OSError
+@pytest.mark.parametrize("failures", [2, 3])
+def test_published_retries_and_never_guesses(monkeypatch, failures):
+    """調べられないときに「済んでいない」とみなすと、同じ通知を送り直す。"""
+    calls = []
 
-    monkeypatch.setattr(schedule.subprocess, "run", fail)
-    assert schedule.published("wanted", "owner/repo") is False
+    def run(*args, **kwargs):
+        calls.append(args)
+        if len(calls) <= failures:
+            raise OSError
+        return SimpleNamespace(stdout=json.dumps({"artifacts": [artifact()]}))
+
+    monkeypatch.setattr(schedule.subprocess, "run", run)
+    if failures == 3:
+        with pytest.raises(RuntimeError):
+            schedule.published("wanted", "owner/repo", wait=0)
+    else:
+        assert schedule.published("wanted", "owner/repo", wait=0)
+    assert len(calls) == 3
+
+
+def test_notifies_only_after_the_marker_is_saved():
+    # 印を残せないと次の回も朝の番になるので、通知は印を残せた回だけにする。
+    assert "if: needs.gate.outputs.kind == 'morning' && steps.marker.outcome == 'success'" in WORKFLOW
+    assert WORKFLOW.index("id: marker") < WORKFLOW.index("python -m nbt.notify --send")
 
 
 def test_main_writes_the_outputs(tmp_path, monkeypatch, capsys):
