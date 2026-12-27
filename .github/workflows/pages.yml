@@ -167,6 +167,8 @@ jobs:
     steps:
       - name: Receive the ledger rows
         id: rows
+        # 名前が空だと、すべての成果物(配備用も)を受け取ってしまう。
+        if: needs.publish.outputs.rows != ''
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:

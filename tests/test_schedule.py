@@ -101,6 +101,7 @@ def test_rerunning_only_failed_jobs_does_not_reuse_an_old_slot():
     assert "if-no-files-found: error" in marker
     # ledger だけをやり直したときも、publish が作った記録の名前を使う。
     assert "name: ${{ needs.publish.outputs.rows }}" in WORKFLOW
+    assert "if: needs.publish.outputs.rows != ''" in WORKFLOW
 
 
 def test_main_writes_the_outputs(tmp_path, monkeypatch, capsys):
